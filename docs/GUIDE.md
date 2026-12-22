@@ -203,7 +203,8 @@ scribectl init --refresh "Sunstolen"          # project name, or its directory
 It only creates what is missing, from the project's own set. Existing files are
 never changed: the output lists what was added, what was kept, and which files
 differ from the template (normal for a timeline or ledger you have used). A
-typed note you moved or renamed is not recreated at the old path.
+typed note you moved or renamed is not recreated at the old path. It refuses if a
+directory holds two scribe-project notes (a sync conflict copy, say).
 
 ### Feed it raw material
 

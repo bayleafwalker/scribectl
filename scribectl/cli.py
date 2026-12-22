@@ -26,6 +26,8 @@ import tempfile
 from datetime import date
 from pathlib import Path
 
+import yaml
+
 from .config import DEFAULTS, DEFAULT_ROOTS, ProjectConfig, discover_projects, vault_roots
 from .core.contextpack import build_pack
 from .core.miningpack import build_mining_pack, build_reconciliation_pack
@@ -636,85 +638,173 @@ Project notes go here — scribectl reads only the frontmatter above.
 List legacy vault notes under `sources:` to mark them citable ore.
 """
 
-def _refresh_target(spec: str) -> ProjectConfig:
-    """`init --refresh` takes a discovered project's name, else its directory."""
-    named = [p for p in discover_projects() if p.name == spec]
-    if len(named) > 1:
-        dirs = ", ".join(str(p.root) for p in named)
-        raise CLIError(f"more than one project named {spec!r} ({dirs}) — pass the directory")
-    if named:
-        return named[0]
+def _note_type(path: Path) -> str | None:
+    """The frontmatter `type:` by plain text, so broken YAML still counts."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if not text.startswith("---"):
+        return None
+    found = re.search(r"(?m)^type:[ \t]*[\"']?([\w-]+)", text.split("\n---", 1)[0])
+    return found.group(1) if found else None
+
+
+def _project_notes(directory: Path) -> list[Path]:
     notes = []
-    for p in sorted(Path(spec).glob("*.md")):
+    for p in sorted(directory.glob("*.md")):
         try:
-            if _parse(p).type == "scribe-project":
+            if _note_type(p) == "scribe-project":
                 notes.append(p)
-        except Exception:
-            continue  # same tolerance as discovery
-    if len(notes) != 1:
-        why = "several scribe-project notes" if notes else "no scribe-project note"
-        raise CLIError(f"not a scribectl project: {spec!r} ({why}); nothing written")
+        except OSError:
+            continue
+    return notes
+
+
+def _refresh_target(spec: str) -> ProjectConfig:
+    """`init --refresh` takes a discovered project's name, else its directory.
+    Either way the directory must hold exactly one scribe-project note: a sync
+    conflict copy may name another template set."""
+    if not spec.strip():
+        raise CLIError("--refresh needs a project name or directory; nothing written")
+    named = []  # discovery keeps one note per directory, so ask every note
+    for found in discover_projects():
+        if any(ProjectConfig.from_note(n).name == spec for n in _project_notes(found.root)):
+            named.append(found.root)
+    if len(named) > 1:
+        dirs = ", ".join(map(str, named))
+        raise CLIError(f"more than one project named {spec!r} ({dirs}) — pass the directory")
+    directory = named[0] if named else Path(spec)
+    notes = _project_notes(directory)
+    if not notes:
+        raise CLIError(f"not a scribectl project: {spec!r} (no scribe-project note); "
+                       "nothing written")
+    if len(notes) > 1:
+        names = ", ".join(n.name for n in notes)
+        raise CLIError(f"ambiguous: several scribe-project notes in {directory} ({names}); "
+                       "nothing written")
     return ProjectConfig.from_note(notes[0])
 
 
-def _held_elsewhere(root: Path, rel: str, template: bytes) -> Path | None:
+def _any_case(root: Path, path: Path) -> Path:
+    """`path` spelled as the project already spells it, so a name differing
+    only by case counts as existing."""
+    rel = Path(os.path.relpath(path, root))
+    if rel.parts[0] == "..":
+        return path
+    real = root
+    for part in rel.parts:
+        names = sorted(os.listdir(real)) if real.is_dir() else []
+        if part not in names:
+            part = next((n for n in names if n.casefold() == part.casefold()), part)
+        real = real / part
+    return real
+
+
+def _destination(cfg: ProjectConfig, rel: str) -> tuple[Path, str]:
+    """Where this project keeps the init file `rel`, honouring relocated paths
+    and renamed roots. Also returns a hint when the note needs an update."""
+    key = next((k for k in ("voice_canon", "timeline", "ratification_log",
+                            "ratification_inbox") if DEFAULTS[k] == rel), None)
+    if key:
+        configured = getattr(cfg, key)
+        if configured != cfg.root / rel or os.path.lexists(_any_case(cfg.root, configured)):
+            return _any_case(cfg.root, configured), ""
+    top, _, rest = rel.partition("/")
+    if rest and top in cfg.roots and cfg.roots[top] != cfg.root / top:
+        hint = f"  (set {key}: in {cfg.note_path.name} to this path)" if key else ""
+        return _any_case(cfg.root, cfg.roots[top] / rest), hint
+    return _any_case(cfg.root, cfg.root / rel), ""
+
+
+def _held_elsewhere(root: Path, rel: str, template: Path) -> Path | None:
     """A typed template is a vault note, found by type or stem rather than by
     path: adding a blank one beside the author's moved or renamed note could
     shadow it. Returns that note, if there is one."""
-    head = template.decode("utf-8").split("\n---", 1)[0]
-    found = re.search(r"(?m)^type:\s*(\S+)", head) if head.startswith("---") else None
-    if not found:
+    wanted = _note_type(template)
+    if not wanted:
         return None
     for p in sorted(root.rglob("*.md")):
         try:
-            if p.stem == Path(rel).stem or _parse(p).type == found.group(1):
+            if p.stem.casefold() == Path(rel).stem.casefold() or _note_type(p) == wanted:
                 return p
-        except Exception:
+        except OSError:
             continue
     return None
+
+
+def _create(dest: Path, data: bytes) -> None:
+    """Publish a whole file at `dest` or nothing; FileExistsError if something
+    is there. Written aside first, then hard-linked, which never replaces."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.parent / f".{dest.name}.{os.urandom(6).hex()}.tmp"
+    try:
+        with tmp.open("xb") as f:
+            f.write(data)
+        try:
+            os.link(tmp, dest)
+        except FileExistsError:
+            raise
+        except OSError:  # no hard links here: exclusive create, undone on failure
+            f = dest.open("xb")
+            try:
+                with f:
+                    f.write(data)
+            except BaseException:
+                dest.unlink()
+                raise
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _refresh(spec: str) -> int:
     """Add the init.files a project's own template set has and the project
     lacks. Create-only: everything is planned and checked before the first
     write, and existing files are compared, never changed."""
-    cfg = _refresh_target(spec)
-    ts = _ts(cfg)
-    root = cfg.root.resolve()
-    # Paths the project note can relocate: the engine reads them from there.
-    moved = {DEFAULTS[k]: getattr(cfg, k) for k in
-             ("voice_canon", "timeline", "ratification_log", "ratification_inbox")}
-    add, kept, different = [], [], []
-    for src, rel in ts.init_files.items():
-        template = (ts.dir / src).read_bytes()
-        dest = moved.get(rel, cfg.root / rel)
-        shown = os.path.relpath(dest, cfg.root)
-        if os.path.lexists(dest):
-            if not dest.resolve().is_relative_to(root):
-                different.append(f"{shown}  (outside the project; not read)")
-            elif dest.is_file() and dest.read_bytes() == template:
-                kept.append(shown)
+    add, kept, different, added, failed = [], [], [], [], []
+    try:
+        cfg = _refresh_target(spec)
+        ts = _ts(cfg)
+        root = cfg.root.resolve()
+        for src, rel in ts.init_files.items():
+            template = (ts.dir / src).read_bytes()
+            dest, hint = _destination(cfg, rel)
+            shown = os.path.relpath(dest, cfg.root)
+            if os.path.lexists(dest):
+                if not dest.resolve().is_relative_to(root):
+                    different.append(f"{shown}  (outside the project; not read)")
+                    continue
+                try:
+                    same = dest.is_file() and dest.read_bytes() == template
+                except OSError as e:
+                    different.append(f"{shown}  (cannot read: {e.strerror})")
+                    continue
+                (kept if same else different).append(shown)
+            elif other := _held_elsewhere(cfg.root, rel, ts.dir / src):
+                kept.append(f"{shown}  (not added: you have {os.path.relpath(other, cfg.root)})")
             else:
-                different.append(shown)
-        elif other := _held_elsewhere(cfg.root, rel, template):
-            kept.append(f"{shown}  (not added: you have {os.path.relpath(other, cfg.root)})")
+                real = dest.parent.resolve() / dest.name
+                nearest = next(p for p in real.parents if os.path.lexists(p))
+                if not real.is_relative_to(root) or not nearest.is_dir():
+                    raise CLIError(f"cannot add {shown}: it resolves to {real}, which is "
+                                   "outside the project or blocked by a file; nothing written")
+                add.append((shown, hint, real, template))
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError, yaml.YAMLError) as e:
+        raise CLIError(f"cannot refresh {spec!r}: {e}; nothing written") from e
+    for shown, hint, real, template in add:
+        try:
+            _create(real, template)
+        except FileExistsError:
+            different.append(f"{shown}  (appeared during refresh; left alone)")
+        except OSError as e:
+            failed.append(f"{shown}  ({e.strerror})")
         else:
-            real = dest.parent.resolve() / dest.name
-            nearest = next(p for p in real.parents if p.exists())
-            if not real.is_relative_to(root) or not nearest.is_dir():
-                raise CLIError(f"cannot add {shown}: it resolves to {real}, which is outside "
-                               "the project or blocked by a file; nothing written")
-            add.append((shown, real, template))
-    for _, real, template in add:
-        real.parent.mkdir(parents=True, exist_ok=True)
-        with real.open("xb") as f:  # exclusive: cannot truncate or follow a link
-            f.write(template)
+            added.append(shown + hint)
     print(f"refreshed {cfg.name} ({ts.name} set) at {cfg.root}")
-    for label, items in (("added", [shown for shown, _, _ in add]),
-                         ("kept", kept), ("different", different)):
+    report = [("added", added), ("kept", kept), ("different", different)]
+    for label, items in report + ([("failed", failed)] if failed else []):
         print(f"{label} ({len(items)}):")
         for item in items:
             print(f"  {item}")
+    if failed:
+        raise CLIError(f"{len(failed)} file(s) could not be added; see 'failed' above")
     return 0
 
 

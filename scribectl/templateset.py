@@ -61,10 +61,10 @@ def list_sets() -> list[str]:
 
 
 def load_set(name: str) -> TemplateSet:
-    path = TEMPLATES / name / MANIFEST
-    if not path.is_file():
+    if name not in list_sets():
         raise ValueError(
             f"unknown template set {name!r} (available: {', '.join(list_sets()) or 'none'})")
+    path = TEMPLATES / name / MANIFEST
     m = yaml.safe_load(path.read_text(encoding="utf-8"))
     pull = m.get("pull", {})
     return TemplateSet(

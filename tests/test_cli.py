@@ -3,6 +3,8 @@
 Write discipline under test throughout: the engine only creates files in
 designated outputs and appends to ledgers; it never rewrites a note.
 """
+import os
+import resource
 import shutil
 from pathlib import Path
 
@@ -1149,3 +1151,180 @@ def test_refresh_refuses_a_directory_symlink_leading_outside(
     assert code != 0 and "outside" in err
     assert not list(outside.iterdir())
     assert not (old_project / "AGENTS.md").exists()  # nothing written at all
+
+
+def _refresh(run, scratch_root, spec="Sunstolen"):
+    return run("init", "--refresh", spec, vault=scratch_root)
+
+
+def _leftovers(root: Path) -> list:
+    return list(root.rglob("*.tmp"))
+
+
+@pytest.fixture
+def no_links(monkeypatch):
+    def unsupported(*a, **k):
+        raise PermissionError(1, "Operation not permitted")
+    monkeypatch.setattr(os, "link", unsupported)
+
+
+@pytest.mark.parametrize("links", [True, False])
+def test_refresh_failed_write_leaves_nothing(run, scratch_root, old_project, links, request):
+    if not links:
+        request.getfixturevalue("no_links")
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (1024, hard))
+    try:
+        code, out, err = _refresh(run, scratch_root)
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+    assert code != 0 and "could not be added" in err
+    assert "AGENTS.md" in _section(out, "failed")
+    assert not (old_project / "AGENTS.md").exists() and not _leftovers(old_project)
+
+
+def test_refresh_failed_fallback_write_leaves_nothing(
+        run, scratch_root, old_project, monkeypatch):
+    """The disk fills after the temp file, during the no-hard-link write."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+
+    def unsupported_then_full(*a, **k):
+        resource.setrlimit(resource.RLIMIT_FSIZE, (1024, hard))
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "link", unsupported_then_full)
+    try:
+        code, out, _ = _refresh(run, scratch_root)
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+    assert code != 0 and "AGENTS.md" in _section(out, "failed")
+    assert not (old_project / "AGENTS.md").exists() and not _leftovers(old_project)
+
+
+def test_refresh_without_hard_links_still_adds(run, scratch_root, old_project, no_links):
+    code, _, _ = _refresh(run, scratch_root)
+    assert code == 0 and "Never ratify" in (old_project / "AGENTS.md").read_text(encoding="utf-8")
+    assert not _leftovers(old_project)
+
+
+@pytest.mark.parametrize("links", [True, False])
+@pytest.mark.parametrize("kind", ["file", "symlink"])
+def test_refresh_never_replaces_a_late_arrival(
+        run, scratch_root, old_project, tmp_path, monkeypatch, kind, links):
+    dest, outside = old_project / "AGENTS.md", tmp_path / "outside.md"
+    outside.write_text("theirs\n", encoding="utf-8")
+    real_link = os.link
+
+    def racing(src, dst):
+        if kind == "file":
+            dest.write_text("theirs\n", encoding="utf-8")
+        else:
+            dest.symlink_to(outside)
+        if not links:
+            raise PermissionError(1, "Operation not permitted")
+        real_link(src, dst)
+
+    monkeypatch.setattr(os, "link", racing)
+    code, out, _ = _refresh(run, scratch_root)
+    assert code == 0 and "appeared during refresh" in _section(out, "different")
+    assert dest.read_text(encoding="utf-8") == "theirs\n"
+    assert dest.is_symlink() == (kind == "symlink")
+    assert outside.read_text(encoding="utf-8") == "theirs\n" and not _leftovers(old_project)
+
+
+def test_refresh_refuses_duplicate_project_names(run, scratch_root, old_project):
+    twin = scratch_root / "Works" / "Twin"
+    shutil.copytree(old_project, twin)
+    code, _, err = _refresh(run, scratch_root)
+    assert code != 0 and "more than one project" in err
+    assert not (twin / "AGENTS.md").exists() and not (old_project / "AGENTS.md").exists()
+
+
+@pytest.mark.parametrize("spec", ["Sunstolen", "dir"])
+def test_refresh_refuses_a_sync_conflict_copy(run, scratch_root, old_project, spec):
+    note = (old_project / "Sunstolen.md").read_text(encoding="utf-8")
+    (old_project / "Sunstolen (conflict).md").write_text(
+        note.replace("template_set: fiction", "template_set: essay"), encoding="utf-8")
+    before = _snapshot(old_project)
+    code, _, err = _refresh(run, scratch_root, str(old_project) if spec == "dir" else spec)
+    assert code != 0 and "ambiguous" in err
+    assert _snapshot(old_project) == before
+
+
+def test_refresh_refuses_a_file_as_parent(run, scratch_root, old_project):
+    shutil.rmtree(old_project / "world")
+    (old_project / "world").write_text("a note\n", encoding="utf-8")
+    code, _, err = _refresh(run, scratch_root)
+    assert code != 0 and "blocked by a file" in err
+    assert not (old_project / "AGENTS.md").exists()
+
+
+def test_refresh_counts_other_case_as_existing(run, scratch_root, old_project):
+    (old_project / "agents.md").write_text("mine\n", encoding="utf-8")
+    (old_project / "world").rename(old_project / "World")
+    code, out, _ = _refresh(run, scratch_root)
+    assert code == 0 and "added (0):" in out
+    assert "agents.md" in _section(out, "different")
+    assert "World/World Seed.md" in _section(out, "kept")
+    assert not (old_project / "AGENTS.md").exists() and not (old_project / "world").exists()
+
+
+def test_refresh_refuses_an_empty_name(run, scratch_root, old_project, monkeypatch):
+    monkeypatch.chdir(old_project)
+    code, _, err = _refresh(run, scratch_root, "")
+    assert code != 0 and "needs a project name" in err
+    assert not (old_project / "AGENTS.md").exists()
+
+
+@pytest.mark.parametrize("value", ["5", "[a]", "../templates/fiction"])
+def test_refresh_reports_a_bad_template_set(run, scratch_root, old_project, value):
+    note = old_project / "Sunstolen.md"
+    note.write_text(note.read_text(encoding="utf-8").replace(
+        "template_set: fiction", f"template_set: {value}"), encoding="utf-8")
+    code, _, err = _refresh(run, scratch_root)
+    assert code != 0 and "unknown template set" in err
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores permissions")
+def test_refresh_reports_partial_failure(run, scratch_root, old_project):
+    (old_project / "control" / "ratification" / "Inbox.md").unlink()
+    (old_project / "control" / "ratification").chmod(0o500)
+    (old_project / "world" / "World Seed.md").chmod(0)
+    try:
+        code, out, err = _refresh(run, scratch_root)
+    finally:
+        (old_project / "control" / "ratification").chmod(0o700)
+        (old_project / "world" / "World Seed.md").chmod(0o600)
+    assert code != 0 and "could not be added" in err
+    assert "AGENTS.md" in _section(out, "added")
+    assert "Inbox.md" in _section(out, "failed")
+    assert "cannot read" in _section(out, "different")
+
+
+def test_refresh_reports_a_symlink_loop(run, scratch_root, old_project):
+    shutil.rmtree(old_project / "world")
+    (old_project / "world").symlink_to(old_project / "world")
+    code, _, err = _refresh(run, scratch_root)
+    assert code != 0 and err.startswith("scribectl:")
+    assert not (old_project / "AGENTS.md").exists()
+
+
+def test_refresh_honours_a_renamed_world_root(run, scratch_root, old_project):
+    note = old_project / "Sunstolen.md"
+    note.write_text(note.read_text(encoding="utf-8").replace("  world: world", "  world: lore"),
+                    encoding="utf-8")
+    shutil.rmtree(old_project / "world")
+    code, out, _ = _refresh(run, scratch_root)
+    assert code == 0 and not (old_project / "world").exists()
+    assert (old_project / "lore" / "World Seed.md").exists()
+    assert (old_project / "lore" / "language" / "Prose Voice Canon.md").exists()
+    assert "set voice_canon:" in _section(out, "added")
+
+
+def test_refresh_sees_a_renamed_seed_with_broken_yaml(run, scratch_root, old_project):
+    seed = old_project / "world" / "World Seed.md"
+    seed.unlink()
+    (old_project / "world" / "Premise.md").write_text(
+        "---\ntype: world_seed\nsetting: [\n---\n", encoding="utf-8")
+    code, _, _ = _refresh(run, scratch_root)
+    assert code == 0 and not seed.exists()
