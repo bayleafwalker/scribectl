@@ -4,6 +4,7 @@ Write discipline under test throughout: the engine only creates files in
 designated outputs and appends to ledgers; it never rewrites a note.
 """
 import os
+import re
 import resource
 import shutil
 from pathlib import Path
@@ -1161,17 +1162,7 @@ def _leftovers(root: Path) -> list:
     return list(root.rglob("*.tmp"))
 
 
-@pytest.fixture
-def no_links(monkeypatch):
-    def unsupported(*a, **k):
-        raise PermissionError(1, "Operation not permitted")
-    monkeypatch.setattr(os, "link", unsupported)
-
-
-@pytest.mark.parametrize("links", [True, False])
-def test_refresh_failed_write_leaves_nothing(run, scratch_root, old_project, links, request):
-    if not links:
-        request.getfixturevalue("no_links")
+def test_refresh_failed_write_leaves_nothing(run, scratch_root, old_project):
     soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
     resource.setrlimit(resource.RLIMIT_FSIZE, (1024, hard))
     try:
@@ -1183,34 +1174,31 @@ def test_refresh_failed_write_leaves_nothing(run, scratch_root, old_project, lin
     assert not (old_project / "AGENTS.md").exists() and not _leftovers(old_project)
 
 
-def test_refresh_failed_fallback_write_leaves_nothing(
-        run, scratch_root, old_project, monkeypatch):
-    """The disk fills after the temp file, during the no-hard-link write."""
-    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+@pytest.mark.parametrize("arrives", [False, True])
+def test_refresh_without_hard_links_fails_and_never_touches_the_destination(
+        run, scratch_root, old_project, monkeypatch, arrives):
+    dest = old_project / "AGENTS.md"
 
-    def unsupported_then_full(*a, **k):
-        resource.setrlimit(resource.RLIMIT_FSIZE, (1024, hard))
+    def unsupported(src, dst):
+        if arrives:
+            dest.write_text("theirs\n", encoding="utf-8")
         raise PermissionError(1, "Operation not permitted")
 
-    monkeypatch.setattr(os, "link", unsupported_then_full)
-    try:
-        code, out, _ = _refresh(run, scratch_root)
-    finally:
-        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
-    assert code != 0 and "AGENTS.md" in _section(out, "failed")
-    assert not (old_project / "AGENTS.md").exists() and not _leftovers(old_project)
-
-
-def test_refresh_without_hard_links_still_adds(run, scratch_root, old_project, no_links):
-    code, _, _ = _refresh(run, scratch_root)
-    assert code == 0 and "Never ratify" in (old_project / "AGENTS.md").read_text(encoding="utf-8")
+    monkeypatch.setattr(os, "link", unsupported)
+    code, out, _ = _refresh(run, scratch_root)
+    failed = _section(out, "failed")
+    assert code != 0 and "hard links" in failed and "add it by hand from" in failed
+    assert "agents.md" in failed
+    if arrives:
+        assert dest.read_text(encoding="utf-8") == "theirs\n"
+    else:
+        assert not dest.exists()
     assert not _leftovers(old_project)
 
 
-@pytest.mark.parametrize("links", [True, False])
 @pytest.mark.parametrize("kind", ["file", "symlink"])
 def test_refresh_never_replaces_a_late_arrival(
-        run, scratch_root, old_project, tmp_path, monkeypatch, kind, links):
+        run, scratch_root, old_project, tmp_path, monkeypatch, kind):
     dest, outside = old_project / "AGENTS.md", tmp_path / "outside.md"
     outside.write_text("theirs\n", encoding="utf-8")
     real_link = os.link
@@ -1220,8 +1208,6 @@ def test_refresh_never_replaces_a_late_arrival(
             dest.write_text("theirs\n", encoding="utf-8")
         else:
             dest.symlink_to(outside)
-        if not links:
-            raise PermissionError(1, "Operation not permitted")
         real_link(src, dst)
 
     monkeypatch.setattr(os, "link", racing)
@@ -1328,3 +1314,39 @@ def test_refresh_sees_a_renamed_seed_with_broken_yaml(run, scratch_root, old_pro
         "---\ntype: world_seed\nsetting: [\n---\n", encoding="utf-8")
     code, _, _ = _refresh(run, scratch_root)
     assert code == 0 and not seed.exists()
+
+
+@pytest.mark.parametrize("key", ["voice_canon", "timeline"])
+@pytest.mark.parametrize("value", ["''", "."])
+def test_refresh_refuses_an_empty_configured_path(
+        run, scratch_root, old_project, key, value):
+    note = old_project / "Sunstolen.md"
+    note.write_text(re.sub(rf"(?m)^{key}: .*$", f"{key}: {value}",
+                           note.read_text(encoding="utf-8")), encoding="utf-8")
+    code, _, err = _refresh(run, scratch_root)
+    assert code != 0 and f"{key}: in" in err
+    assert not (old_project / "AGENTS.md").exists()
+
+
+@pytest.mark.parametrize("rel, text", [
+    ("Loose.md", "---\n- a\n---\n"),
+    ("Other/Broken.md", "---\ntype: scribe-project\nroots: 5\n---\n"),
+    ("Fertile Flames/Copy.md", "---\ntype: scribe-project\nname: [\n---\n"),
+])
+def test_refresh_by_name_names_the_broken_note(
+        run, scratch_root, old_project, rel, text):
+    broken = scratch_root / "Works" / rel
+    broken.parent.mkdir(exist_ok=True)
+    broken.write_text(text, encoding="utf-8")
+    code, _, err = _refresh(run, scratch_root)
+    assert code != 0 and str(broken) in err
+    assert not (old_project / "AGENTS.md").exists()
+
+
+def test_refresh_by_name_ignores_a_numeric_name_elsewhere(run, scratch_root, old_project):
+    other = scratch_root / "Works" / "Other"
+    other.mkdir()
+    (other / "Other.md").write_text("---\ntype: scribe-project\nname: 5\n---\n",
+                                    encoding="utf-8")
+    code, _, _ = _refresh(run, scratch_root)
+    assert code == 0 and (old_project / "AGENTS.md").exists()

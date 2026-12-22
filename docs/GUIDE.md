@@ -205,6 +205,8 @@ never changed: the output lists what was added, what was kept, and which files
 differ from the template (normal for a timeline or ledger you have used). A
 typed note you moved or renamed is not recreated at the old path. It refuses if a
 directory holds two scribe-project notes (a sync conflict copy, say).
+Adding a file needs hard-link support; where the filesystem has none, the file
+is reported as failed with the template to copy by hand.
 
 ### Feed it raw material
 

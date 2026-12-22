@@ -666,7 +666,7 @@ def _refresh_target(spec: str) -> ProjectConfig:
         raise CLIError("--refresh needs a project name or directory; nothing written")
     named = []  # discovery keeps one note per directory, so ask every note
     for found in discover_projects():
-        if any(ProjectConfig.from_note(n).name == spec for n in _project_notes(found.root)):
+        if any(_load_note(n).name == spec for n in _project_notes(found.root)):
             named.append(found.root)
     if len(named) > 1:
         dirs = ", ".join(map(str, named))
@@ -680,7 +680,14 @@ def _refresh_target(spec: str) -> ProjectConfig:
         names = ", ".join(n.name for n in notes)
         raise CLIError(f"ambiguous: several scribe-project notes in {directory} ({names}); "
                        "nothing written")
-    return ProjectConfig.from_note(notes[0])
+    return _load_note(notes[0])
+
+
+def _load_note(path: Path) -> ProjectConfig:
+    try:
+        return ProjectConfig.from_note(path)
+    except Exception as e:
+        raise ValueError(f"broken note {path}: {e}") from e
 
 
 def _any_case(root: Path, path: Path) -> Path:
@@ -705,6 +712,9 @@ def _destination(cfg: ProjectConfig, rel: str) -> tuple[Path, str]:
                             "ratification_inbox") if DEFAULTS[k] == rel), None)
     if key:
         configured = getattr(cfg, key)
+        if configured == cfg.root:
+            raise CLIError(f"{key}: in {cfg.note_path} is empty or names the project "
+                           "directory; fix or remove that line; nothing written")
         if configured != cfg.root / rel or os.path.lexists(_any_case(cfg.root, configured)):
             return _any_case(cfg.root, configured), ""
     top, _, rest = rel.partition("/")
@@ -732,7 +742,8 @@ def _held_elsewhere(root: Path, rel: str, template: Path) -> Path | None:
 
 def _create(dest: Path, data: bytes) -> None:
     """Publish a whole file at `dest` or nothing; FileExistsError if something
-    is there. Written aside first, then hard-linked, which never replaces."""
+    is there. Written aside first, then hard-linked, which never replaces.
+    `dest` itself is never opened or unlinked."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.parent / f".{dest.name}.{os.urandom(6).hex()}.tmp"
     try:
@@ -742,14 +753,9 @@ def _create(dest: Path, data: bytes) -> None:
             os.link(tmp, dest)
         except FileExistsError:
             raise
-        except OSError:  # no hard links here: exclusive create, undone on failure
-            f = dest.open("xb")
-            try:
-                with f:
-                    f.write(data)
-            except BaseException:
-                dest.unlink()
-                raise
+        except OSError as e:
+            raise OSError(e.errno, f"cannot hard-link it into place: {e.strerror}; "
+                                   "this filesystem may not support hard links") from e
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -785,16 +791,16 @@ def _refresh(spec: str) -> int:
                 if not real.is_relative_to(root) or not nearest.is_dir():
                     raise CLIError(f"cannot add {shown}: it resolves to {real}, which is "
                                    "outside the project or blocked by a file; nothing written")
-                add.append((shown, hint, real, template))
+                add.append((shown, hint, real, ts.dir / src))
     except (OSError, RuntimeError, ValueError, TypeError, AttributeError, yaml.YAMLError) as e:
         raise CLIError(f"cannot refresh {spec!r}: {e}; nothing written") from e
-    for shown, hint, real, template in add:
+    for shown, hint, real, source in add:
         try:
-            _create(real, template)
+            _create(real, source.read_bytes())
         except FileExistsError:
             different.append(f"{shown}  (appeared during refresh; left alone)")
         except OSError as e:
-            failed.append(f"{shown}  ({e.strerror})")
+            failed.append(f"{shown}  ({e.strerror}; add it by hand from {source})")
         else:
             added.append(shown + hint)
     print(f"refreshed {cfg.name} ({ts.name} set) at {cfg.root}")
