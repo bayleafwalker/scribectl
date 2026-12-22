@@ -193,6 +193,21 @@ scribe-project config note, an empty timeline, ledger, and inbox, and an
 (#1089). Feed it source ore with `scribectl capture` (below); legacy notes
 already in the vault go under `sources:` in the config note's frontmatter.
 
+A project started before its set gained a starter file (`AGENTS.md`, say) can
+pick it up:
+
+```
+scribectl init --refresh "Sunstolen"          # project name, or its directory
+```
+
+It only creates what is missing, from the project's own set. Existing files are
+never changed: the output lists what was added, what was kept, and which files
+differ from the template (normal for a timeline or ledger you have used). A
+typed note you moved or renamed is not recreated at the old path. It refuses if a
+directory holds two scribe-project notes (a sync conflict copy, say).
+Adding a file needs hard-link support; where the filesystem has none, the file
+is reported as failed with the template to copy by hand.
+
 ### Feed it raw material
 
 Two moves:

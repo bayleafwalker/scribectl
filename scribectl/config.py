@@ -99,7 +99,10 @@ def discover_projects(roots: list[Path] | None = None) -> list[ProjectConfig]:
                 note = _parse(p)
             except Exception:
                 continue  # unreadable / non-UTF8 strays never block discovery
-            if note.type == "scribe-project" and p.parent not in seen:
-                seen.add(p.parent)
-                found.append(ProjectConfig.from_note(p))
-    return sorted(found, key=lambda c: c.name)
+            try:
+                if note.type == "scribe-project" and p.parent not in seen:
+                    seen.add(p.parent)
+                    found.append(ProjectConfig.from_note(p))
+            except Exception as e:
+                raise ValueError(f"broken note {p}: {e}") from e
+    return sorted(found, key=lambda c: str(c.name))  # `name: 5` must not crash

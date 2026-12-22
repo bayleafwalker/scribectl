@@ -78,6 +78,8 @@ scribectl projects                     list discovered projects
 scribectl init <name> [--set fiction]  instantiate a project subtree under
                                        Works/ from a template set; writes the
                                        scribe-project note
+scribectl init --refresh <name|dir>    add the set's missing init files to an
+                                       existing project; never changes a file
 scribectl status  [-p PROJECT]         derived state of every node + card
 scribectl status --write               also emit control/Status.md (generated
                                        dashboard; a cache, read back by nothing)

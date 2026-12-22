@@ -3,6 +3,9 @@
 Write discipline under test throughout: the engine only creates files in
 designated outputs and appends to ledgers; it never rewrites a note.
 """
+import os
+import re
+import resource
 import shutil
 from pathlib import Path
 
@@ -1024,3 +1027,326 @@ def test_doctor_warns_on_a_supersede_that_corrects_nothing(run, tmp_path, doctor
                   + "\n## B1.C3.S1951\n- supersedes: B1.C3.S1590 | loc: Café | x\n", encoding="utf-8")
     code, out, _ = run("doctor", vault=root)
     assert "correcting nothing" in out and "B1.C3.S1590" in out
+
+
+# -- init --refresh ---------------------------------------------------------
+
+def _snapshot(root: Path) -> dict:
+    return {str(p.relative_to(root)): (p.read_bytes(), p.stat().st_mtime_ns, p.stat().st_ino)
+            for p in root.rglob("*") if p.is_file()}
+
+
+def _section(out: str, label: str) -> str:
+    return out.split(f"\n{label} (")[1].split("\n", 1)[1].split("):")[0]
+
+
+@pytest.fixture
+def old_project(run, scratch_root) -> Path:
+    """A project as it looked before its set dropped AGENTS.md."""
+    run("init", "Sunstolen", "--under", str(scratch_root / "Works"), vault=scratch_root)
+    root = scratch_root / "Works" / "Sunstolen"
+    (root / "AGENTS.md").unlink()
+    return root
+
+
+def test_refresh_adds_only_missing_init_files(run, scratch_root, old_project):
+    (old_project / "reviews" / "beta").rmdir()  # init.dirs are not re-dropped
+    before = _snapshot(old_project)
+    code, out, _ = run("init", "--refresh", "Sunstolen", vault=scratch_root)
+    assert code == 0
+    after = _snapshot(old_project)
+    assert set(after) - set(before) == {"AGENTS.md"}
+    assert {k: after[k] for k in before} == before
+    assert not (old_project / "reviews" / "beta").exists()
+    assert _section(out, "added").strip().startswith("AGENTS.md")
+    assert "world/World Seed.md" in _section(out, "kept")
+
+
+def test_refresh_uses_the_projects_own_set(run, scratch_root):
+    run("init", "Game", "--set", "gamedev", "--under", str(scratch_root / "Works"),
+        vault=scratch_root)
+    root = scratch_root / "Works" / "Game"
+    (root / "AGENTS.md").unlink()
+    (root / "world" / "Design Seed.md").unlink()
+    code, _, _ = run("init", "--refresh", str(root), vault=scratch_root)
+    assert code == 0
+    assert "mechanic_node" in (root / "AGENTS.md").read_text(encoding="utf-8")
+    assert (root / "world" / "Design Seed.md").exists()
+    assert not (root / "world" / "World Seed.md").exists()
+
+
+def test_refresh_reports_edited_files_and_leaves_them(run, scratch_root, old_project):
+    (old_project / "AGENTS.md").write_text("my own rules\n", encoding="utf-8")
+    (old_project / "world" / "World Seed.md").write_text("", encoding="utf-8")
+    (old_project / "world" / "canon" / "Mine.md").write_text("authored\n", encoding="utf-8")
+    before = _snapshot(old_project)
+    code, out, _ = run("init", "--refresh", "Sunstolen", vault=scratch_root)
+    assert code == 0
+    assert _snapshot(old_project) == before
+    different = _section(out, "different")
+    assert "AGENTS.md" in different and "world/World Seed.md" in different
+    assert "Mine.md" not in out
+
+
+def test_refresh_is_idempotent(run, scratch_root, old_project):
+    run("init", "--refresh", "Sunstolen", vault=scratch_root)
+    before = _snapshot(old_project)
+    code, out, _ = run("init", "--refresh", "Sunstolen", vault=scratch_root)
+    assert code == 0 and "added (0):" in out
+    assert _snapshot(old_project) == before
+
+
+def test_refresh_does_not_shadow_a_moved_note(run, scratch_root, old_project):
+    seed = old_project / "world" / "World Seed.md"
+    seed.rename(old_project / "world" / "Premise.md")
+    code, out, _ = run("init", "--refresh", "Sunstolen", vault=scratch_root)
+    assert code == 0 and not seed.exists()
+    assert "you have world/Premise.md" in _section(out, "kept")
+
+
+def test_refresh_follows_a_relocated_config_path(run, scratch_root, old_project):
+    note = old_project / "Sunstolen.md"
+    note.write_text(note.read_text(encoding="utf-8").replace(
+        "control/timeline/Timeline.md", "control/History.md"), encoding="utf-8")
+    (old_project / "control" / "timeline" / "Timeline.md").unlink()
+    code, _, _ = run("init", "--refresh", "Sunstolen", vault=scratch_root)
+    assert code == 0 and (old_project / "control" / "History.md").exists()
+    assert not (old_project / "control" / "timeline" / "Timeline.md").exists()
+
+
+@pytest.mark.parametrize("spec", ["plain", "missing"])
+def test_refresh_refuses_non_project(run, scratch_root, tmp_path, spec):
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "plain" / "Note.md").write_text("just a note\n", encoding="utf-8")
+    code, _, err = run("init", "--refresh", str(tmp_path / spec), vault=scratch_root)
+    assert code != 0 and "not a scribectl project" in err
+    assert [p.name for p in (tmp_path / "plain").iterdir()] == ["Note.md"]
+    assert not (tmp_path / "missing").exists()
+
+
+@pytest.mark.parametrize("flag", [("--set", "essay"), ("--under", "x")])
+def test_refresh_refuses_set_and_under(run, scratch_root, old_project, flag):
+    code, _, err = run("init", "--refresh", "Sunstolen", *flag, vault=scratch_root)
+    assert code != 0 and "--refresh" in err
+    assert not (old_project / "AGENTS.md").exists()
+
+
+@pytest.mark.parametrize("target", ["outside.md", "absent.md"])
+def test_refresh_never_writes_through_a_file_symlink(
+        run, scratch_root, old_project, tmp_path, target):
+    (tmp_path / "outside.md").write_text("keep\n", encoding="utf-8")
+    (old_project / "AGENTS.md").symlink_to(tmp_path / target)
+    code, out, _ = run("init", "--refresh", "Sunstolen", vault=scratch_root)
+    assert code == 0 and "outside the project" in _section(out, "different")
+    assert (tmp_path / "outside.md").read_text(encoding="utf-8") == "keep\n"
+    assert not (tmp_path / "absent.md").exists()
+
+
+def test_refresh_refuses_a_directory_symlink_leading_outside(
+        run, scratch_root, old_project, tmp_path):
+    shutil.rmtree(old_project / "world")
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (old_project / "world").symlink_to(outside, target_is_directory=True)
+    code, _, err = run("init", "--refresh", "Sunstolen", vault=scratch_root)
+    assert code != 0 and "outside" in err
+    assert not list(outside.iterdir())
+    assert not (old_project / "AGENTS.md").exists()  # nothing written at all
+
+
+def _refresh(run, scratch_root, spec="Sunstolen"):
+    return run("init", "--refresh", spec, vault=scratch_root)
+
+
+def _leftovers(root: Path) -> list:
+    return list(root.rglob("*.tmp"))
+
+
+def test_refresh_failed_write_leaves_nothing(run, scratch_root, old_project):
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (1024, hard))
+    try:
+        code, out, err = _refresh(run, scratch_root)
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+    assert code != 0 and "could not be added" in err
+    assert "AGENTS.md" in _section(out, "failed")
+    assert not (old_project / "AGENTS.md").exists() and not _leftovers(old_project)
+
+
+@pytest.mark.parametrize("arrives", [False, True])
+def test_refresh_without_hard_links_fails_and_never_touches_the_destination(
+        run, scratch_root, old_project, monkeypatch, arrives):
+    dest = old_project / "AGENTS.md"
+
+    def unsupported(src, dst):
+        if arrives:
+            dest.write_text("theirs\n", encoding="utf-8")
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "link", unsupported)
+    code, out, _ = _refresh(run, scratch_root)
+    failed = _section(out, "failed")
+    assert code != 0 and "hard links" in failed and "add it by hand from" in failed
+    assert "agents.md" in failed
+    if arrives:
+        assert dest.read_text(encoding="utf-8") == "theirs\n"
+    else:
+        assert not dest.exists()
+    assert not _leftovers(old_project)
+
+
+@pytest.mark.parametrize("kind", ["file", "symlink"])
+def test_refresh_never_replaces_a_late_arrival(
+        run, scratch_root, old_project, tmp_path, monkeypatch, kind):
+    dest, outside = old_project / "AGENTS.md", tmp_path / "outside.md"
+    outside.write_text("theirs\n", encoding="utf-8")
+    real_link = os.link
+
+    def racing(src, dst):
+        if kind == "file":
+            dest.write_text("theirs\n", encoding="utf-8")
+        else:
+            dest.symlink_to(outside)
+        real_link(src, dst)
+
+    monkeypatch.setattr(os, "link", racing)
+    code, out, _ = _refresh(run, scratch_root)
+    assert code == 0 and "appeared during refresh" in _section(out, "different")
+    assert dest.read_text(encoding="utf-8") == "theirs\n"
+    assert dest.is_symlink() == (kind == "symlink")
+    assert outside.read_text(encoding="utf-8") == "theirs\n" and not _leftovers(old_project)
+
+
+def test_refresh_refuses_duplicate_project_names(run, scratch_root, old_project):
+    twin = scratch_root / "Works" / "Twin"
+    shutil.copytree(old_project, twin)
+    code, _, err = _refresh(run, scratch_root)
+    assert code != 0 and "more than one project" in err
+    assert not (twin / "AGENTS.md").exists() and not (old_project / "AGENTS.md").exists()
+
+
+@pytest.mark.parametrize("spec", ["Sunstolen", "dir"])
+def test_refresh_refuses_a_sync_conflict_copy(run, scratch_root, old_project, spec):
+    note = (old_project / "Sunstolen.md").read_text(encoding="utf-8")
+    (old_project / "Sunstolen (conflict).md").write_text(
+        note.replace("template_set: fiction", "template_set: essay"), encoding="utf-8")
+    before = _snapshot(old_project)
+    code, _, err = _refresh(run, scratch_root, str(old_project) if spec == "dir" else spec)
+    assert code != 0 and "ambiguous" in err
+    assert _snapshot(old_project) == before
+
+
+def test_refresh_refuses_a_file_as_parent(run, scratch_root, old_project):
+    shutil.rmtree(old_project / "world")
+    (old_project / "world").write_text("a note\n", encoding="utf-8")
+    code, _, err = _refresh(run, scratch_root)
+    assert code != 0 and "blocked by a file" in err
+    assert not (old_project / "AGENTS.md").exists()
+
+
+def test_refresh_counts_other_case_as_existing(run, scratch_root, old_project):
+    (old_project / "agents.md").write_text("mine\n", encoding="utf-8")
+    (old_project / "world").rename(old_project / "World")
+    code, out, _ = _refresh(run, scratch_root)
+    assert code == 0 and "added (0):" in out
+    assert "agents.md" in _section(out, "different")
+    assert "World/World Seed.md" in _section(out, "kept")
+    assert not (old_project / "AGENTS.md").exists() and not (old_project / "world").exists()
+
+
+def test_refresh_refuses_an_empty_name(run, scratch_root, old_project, monkeypatch):
+    monkeypatch.chdir(old_project)
+    code, _, err = _refresh(run, scratch_root, "")
+    assert code != 0 and "needs a project name" in err
+    assert not (old_project / "AGENTS.md").exists()
+
+
+@pytest.mark.parametrize("value", ["5", "[a]", "../templates/fiction"])
+def test_refresh_reports_a_bad_template_set(run, scratch_root, old_project, value):
+    note = old_project / "Sunstolen.md"
+    note.write_text(note.read_text(encoding="utf-8").replace(
+        "template_set: fiction", f"template_set: {value}"), encoding="utf-8")
+    code, _, err = _refresh(run, scratch_root)
+    assert code != 0 and "unknown template set" in err
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores permissions")
+def test_refresh_reports_partial_failure(run, scratch_root, old_project):
+    (old_project / "control" / "ratification" / "Inbox.md").unlink()
+    (old_project / "control" / "ratification").chmod(0o500)
+    (old_project / "world" / "World Seed.md").chmod(0)
+    try:
+        code, out, err = _refresh(run, scratch_root)
+    finally:
+        (old_project / "control" / "ratification").chmod(0o700)
+        (old_project / "world" / "World Seed.md").chmod(0o600)
+    assert code != 0 and "could not be added" in err
+    assert "AGENTS.md" in _section(out, "added")
+    assert "Inbox.md" in _section(out, "failed")
+    assert "cannot read" in _section(out, "different")
+
+
+def test_refresh_reports_a_symlink_loop(run, scratch_root, old_project):
+    shutil.rmtree(old_project / "world")
+    (old_project / "world").symlink_to(old_project / "world")
+    code, _, err = _refresh(run, scratch_root)
+    assert code != 0 and err.startswith("scribectl:")
+    assert not (old_project / "AGENTS.md").exists()
+
+
+def test_refresh_honours_a_renamed_world_root(run, scratch_root, old_project):
+    note = old_project / "Sunstolen.md"
+    note.write_text(note.read_text(encoding="utf-8").replace("  world: world", "  world: lore"),
+                    encoding="utf-8")
+    shutil.rmtree(old_project / "world")
+    code, out, _ = _refresh(run, scratch_root)
+    assert code == 0 and not (old_project / "world").exists()
+    assert (old_project / "lore" / "World Seed.md").exists()
+    assert (old_project / "lore" / "language" / "Prose Voice Canon.md").exists()
+    assert "set voice_canon:" in _section(out, "added")
+
+
+def test_refresh_sees_a_renamed_seed_with_broken_yaml(run, scratch_root, old_project):
+    seed = old_project / "world" / "World Seed.md"
+    seed.unlink()
+    (old_project / "world" / "Premise.md").write_text(
+        "---\ntype: world_seed\nsetting: [\n---\n", encoding="utf-8")
+    code, _, _ = _refresh(run, scratch_root)
+    assert code == 0 and not seed.exists()
+
+
+@pytest.mark.parametrize("key", ["voice_canon", "timeline"])
+@pytest.mark.parametrize("value", ["''", "."])
+def test_refresh_refuses_an_empty_configured_path(
+        run, scratch_root, old_project, key, value):
+    note = old_project / "Sunstolen.md"
+    note.write_text(re.sub(rf"(?m)^{key}: .*$", f"{key}: {value}",
+                           note.read_text(encoding="utf-8")), encoding="utf-8")
+    code, _, err = _refresh(run, scratch_root)
+    assert code != 0 and f"{key}: in" in err
+    assert not (old_project / "AGENTS.md").exists()
+
+
+@pytest.mark.parametrize("rel, text", [
+    ("Loose.md", "---\n- a\n---\n"),
+    ("Other/Broken.md", "---\ntype: scribe-project\nroots: 5\n---\n"),
+    ("Fertile Flames/Copy.md", "---\ntype: scribe-project\nname: [\n---\n"),
+])
+def test_refresh_by_name_names_the_broken_note(
+        run, scratch_root, old_project, rel, text):
+    broken = scratch_root / "Works" / rel
+    broken.parent.mkdir(exist_ok=True)
+    broken.write_text(text, encoding="utf-8")
+    code, _, err = _refresh(run, scratch_root)
+    assert code != 0 and str(broken) in err
+    assert not (old_project / "AGENTS.md").exists()
+
+
+def test_refresh_by_name_ignores_a_numeric_name_elsewhere(run, scratch_root, old_project):
+    other = scratch_root / "Works" / "Other"
+    other.mkdir()
+    (other / "Other.md").write_text("---\ntype: scribe-project\nname: 5\n---\n",
+                                    encoding="utf-8")
+    code, _, _ = _refresh(run, scratch_root)
+    assert code == 0 and (old_project / "AGENTS.md").exists()

@@ -5,7 +5,7 @@ that holds write paths, and they are exactly the designated outputs:
 pack_output/ (pack), control/mining-packs/ + a quarantined control/proposals/
 scaffold (propose, and its merge-proposal variant reconcile), control/Status.md
 (status/next --write), ledger appends
-(ratify), stubs (adopt, init), card + contract scaffolds (new card), dated
+(ratify), stubs (adopt, init; init --refresh only creates missing files), card + contract scaffolds (new card), dated
 source notes under sources/ (capture), the verdict inbox (ratify --sweep clears
 decided candidates), and — the one sanctioned append into a human note — a
 swept fact landing in its node's `## Ratified facts`. That write is the
@@ -20,10 +20,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import tempfile
 from datetime import date
 from pathlib import Path
+
+import yaml
 
 from .config import DEFAULTS, DEFAULT_ROOTS, ProjectConfig, discover_projects, vault_roots
 from .core.contextpack import build_pack
@@ -635,11 +638,192 @@ Project notes go here — scribectl reads only the frontmatter above.
 List legacy vault notes under `sources:` to mark them citable ore.
 """
 
+def _note_type(path: Path) -> str | None:
+    """The frontmatter `type:` by plain text, so broken YAML still counts."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if not text.startswith("---"):
+        return None
+    found = re.search(r"(?m)^type:[ \t]*[\"']?([\w-]+)", text.split("\n---", 1)[0])
+    return found.group(1) if found else None
+
+
+def _project_notes(directory: Path) -> list[Path]:
+    notes = []
+    for p in sorted(directory.glob("*.md")):
+        try:
+            if _note_type(p) == "scribe-project":
+                notes.append(p)
+        except OSError:
+            continue
+    return notes
+
+
+def _refresh_target(spec: str) -> ProjectConfig:
+    """`init --refresh` takes a discovered project's name, else its directory.
+    Either way the directory must hold exactly one scribe-project note: a sync
+    conflict copy may name another template set."""
+    if not spec.strip():
+        raise CLIError("--refresh needs a project name or directory; nothing written")
+    named = []  # discovery keeps one note per directory, so ask every note
+    for found in discover_projects():
+        if any(_load_note(n).name == spec for n in _project_notes(found.root)):
+            named.append(found.root)
+    if len(named) > 1:
+        dirs = ", ".join(map(str, named))
+        raise CLIError(f"more than one project named {spec!r} ({dirs}) — pass the directory")
+    directory = named[0] if named else Path(spec)
+    notes = _project_notes(directory)
+    if not notes:
+        raise CLIError(f"not a scribectl project: {spec!r} (no scribe-project note); "
+                       "nothing written")
+    if len(notes) > 1:
+        names = ", ".join(n.name for n in notes)
+        raise CLIError(f"ambiguous: several scribe-project notes in {directory} ({names}); "
+                       "nothing written")
+    return _load_note(notes[0])
+
+
+def _load_note(path: Path) -> ProjectConfig:
+    try:
+        return ProjectConfig.from_note(path)
+    except Exception as e:
+        raise ValueError(f"broken note {path}: {e}") from e
+
+
+def _any_case(root: Path, path: Path) -> Path:
+    """`path` spelled as the project already spells it, so a name differing
+    only by case counts as existing."""
+    rel = Path(os.path.relpath(path, root))
+    if rel.parts[0] == "..":
+        return path
+    real = root
+    for part in rel.parts:
+        names = sorted(os.listdir(real)) if real.is_dir() else []
+        if part not in names:
+            part = next((n for n in names if n.casefold() == part.casefold()), part)
+        real = real / part
+    return real
+
+
+def _destination(cfg: ProjectConfig, rel: str) -> tuple[Path, str]:
+    """Where this project keeps the init file `rel`, honouring relocated paths
+    and renamed roots. Also returns a hint when the note needs an update."""
+    key = next((k for k in ("voice_canon", "timeline", "ratification_log",
+                            "ratification_inbox") if DEFAULTS[k] == rel), None)
+    if key:
+        configured = getattr(cfg, key)
+        if configured == cfg.root:
+            raise CLIError(f"{key}: in {cfg.note_path} is empty or names the project "
+                           "directory; fix or remove that line; nothing written")
+        if configured != cfg.root / rel or os.path.lexists(_any_case(cfg.root, configured)):
+            return _any_case(cfg.root, configured), ""
+    top, _, rest = rel.partition("/")
+    if rest and top in cfg.roots and cfg.roots[top] != cfg.root / top:
+        hint = f"  (set {key}: in {cfg.note_path.name} to this path)" if key else ""
+        return _any_case(cfg.root, cfg.roots[top] / rest), hint
+    return _any_case(cfg.root, cfg.root / rel), ""
+
+
+def _held_elsewhere(root: Path, rel: str, template: Path) -> Path | None:
+    """A typed template is a vault note, found by type or stem rather than by
+    path: adding a blank one beside the author's moved or renamed note could
+    shadow it. Returns that note, if there is one."""
+    wanted = _note_type(template)
+    if not wanted:
+        return None
+    for p in sorted(root.rglob("*.md")):
+        try:
+            if p.stem.casefold() == Path(rel).stem.casefold() or _note_type(p) == wanted:
+                return p
+        except OSError:
+            continue
+    return None
+
+
+def _create(dest: Path, data: bytes) -> None:
+    """Publish a whole file at `dest` or nothing; FileExistsError if something
+    is there. Written aside first, then hard-linked, which never replaces.
+    `dest` itself is never opened or unlinked."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.parent / f".{dest.name}.{os.urandom(6).hex()}.tmp"
+    try:
+        with tmp.open("xb") as f:
+            f.write(data)
+        try:
+            os.link(tmp, dest)
+        except FileExistsError:
+            raise
+        except OSError as e:
+            raise OSError(e.errno, f"cannot hard-link it into place: {e.strerror}; "
+                                   "this filesystem may not support hard links") from e
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _refresh(spec: str) -> int:
+    """Add the init.files a project's own template set has and the project
+    lacks. Create-only: everything is planned and checked before the first
+    write, and existing files are compared, never changed."""
+    add, kept, different, added, failed = [], [], [], [], []
+    try:
+        cfg = _refresh_target(spec)
+        ts = _ts(cfg)
+        root = cfg.root.resolve()
+        for src, rel in ts.init_files.items():
+            template = (ts.dir / src).read_bytes()
+            dest, hint = _destination(cfg, rel)
+            shown = os.path.relpath(dest, cfg.root)
+            if os.path.lexists(dest):
+                if not dest.resolve().is_relative_to(root):
+                    different.append(f"{shown}  (outside the project; not read)")
+                    continue
+                try:
+                    same = dest.is_file() and dest.read_bytes() == template
+                except OSError as e:
+                    different.append(f"{shown}  (cannot read: {e.strerror})")
+                    continue
+                (kept if same else different).append(shown)
+            elif other := _held_elsewhere(cfg.root, rel, ts.dir / src):
+                kept.append(f"{shown}  (not added: you have {os.path.relpath(other, cfg.root)})")
+            else:
+                real = dest.parent.resolve() / dest.name
+                nearest = next(p for p in real.parents if os.path.lexists(p))
+                if not real.is_relative_to(root) or not nearest.is_dir():
+                    raise CLIError(f"cannot add {shown}: it resolves to {real}, which is "
+                                   "outside the project or blocked by a file; nothing written")
+                add.append((shown, hint, real, ts.dir / src))
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError, yaml.YAMLError) as e:
+        raise CLIError(f"cannot refresh {spec!r}: {e}; nothing written") from e
+    for shown, hint, real, source in add:
+        try:
+            _create(real, source.read_bytes())
+        except FileExistsError:
+            different.append(f"{shown}  (appeared during refresh; left alone)")
+        except OSError as e:
+            failed.append(f"{shown}  ({e.strerror}; add it by hand from {source})")
+        else:
+            added.append(shown + hint)
+    print(f"refreshed {cfg.name} ({ts.name} set) at {cfg.root}")
+    report = [("added", added), ("kept", kept), ("different", different)]
+    for label, items in report + ([("failed", failed)] if failed else []):
+        print(f"{label} ({len(items)}):")
+        for item in items:
+            print(f"  {item}")
+    if failed:
+        raise CLIError(f"{len(failed)} file(s) could not be added; see 'failed' above")
+    return 0
+
+
 def cmd_init(args) -> int:
     # Which dirs exist and which ledger templates get instantiated is the
     # template set's manifest, not this module's opinion.
+    if args.refresh:
+        if args.set or args.under:
+            raise CLIError("--refresh takes the set and location from the project; "
+                           "drop --set/--under")
+        return _refresh(args.name)
     try:
-        ts = load_set(args.set)
+        ts = load_set(args.set or "fiction")
     except ValueError as e:
         raise CLIError(str(e)) from e
     under = Path(args.under) if args.under else vault_roots()[0] / "30 Creative" / "Works"
@@ -652,7 +836,7 @@ def cmd_init(args) -> int:
         (dest / rel).write_text((ts.dir / src).read_text(encoding="utf-8"), encoding="utf-8")
     note = dest / f"{args.name}.md"
     roots_yaml = "\n".join(f"  {k}: {v}" for k, v in DEFAULT_ROOTS.items())
-    fields = {**DEFAULTS, "name": args.name, "template_set": args.set, "roots": roots_yaml}
+    fields = {**DEFAULTS, "name": args.name, "template_set": ts.name, "roots": roots_yaml}
     note.write_text(PROJECT_NOTE.format(**fields), encoding="utf-8")
     print(f"initialized {args.name} at {dest}")
     return 0
@@ -894,8 +1078,10 @@ def _parser() -> argparse.ArgumentParser:
     c.set_defaults(fn=cmd_new_card)
 
     p = sub.add_parser("init", help="instantiate a project subtree + scribe-project note")
-    p.add_argument("name")
-    p.add_argument("--set", default="fiction",
+    p.add_argument("name", help="new project name; with --refresh, a project name or directory")
+    p.add_argument("--refresh", action="store_true",
+                   help="add missing init files to an existing project; never changes a file")
+    p.add_argument("--set",
                    help=f"template set (default: fiction; available: {', '.join(list_sets())})")
     p.add_argument("--under", help="parent directory (default: <vault>/30 Creative/Works)")
     p.set_defaults(fn=cmd_init)
