@@ -1024,3 +1024,128 @@ def test_doctor_warns_on_a_supersede_that_corrects_nothing(run, tmp_path, doctor
                   + "\n## B1.C3.S1951\n- supersedes: B1.C3.S1590 | loc: Café | x\n", encoding="utf-8")
     code, out, _ = run("doctor", vault=root)
     assert "correcting nothing" in out and "B1.C3.S1590" in out
+
+
+# -- init --refresh ---------------------------------------------------------
+
+def _snapshot(root: Path) -> dict:
+    return {str(p.relative_to(root)): (p.read_bytes(), p.stat().st_mtime_ns, p.stat().st_ino)
+            for p in root.rglob("*") if p.is_file()}
+
+
+def _section(out: str, label: str) -> str:
+    return out.split(f"\n{label} (")[1].split("\n", 1)[1].split("):")[0]
+
+
+@pytest.fixture
+def old_project(run, scratch_root) -> Path:
+    """A project as it looked before its set dropped AGENTS.md."""
+    run("init", "Sunstolen", "--under", str(scratch_root / "Works"), vault=scratch_root)
+    root = scratch_root / "Works" / "Sunstolen"
+    (root / "AGENTS.md").unlink()
+    return root
+
+
+def test_refresh_adds_only_missing_init_files(run, scratch_root, old_project):
+    (old_project / "reviews" / "beta").rmdir()  # init.dirs are not re-dropped
+    before = _snapshot(old_project)
+    code, out, _ = run("init", "--refresh", "Sunstolen", vault=scratch_root)
+    assert code == 0
+    after = _snapshot(old_project)
+    assert set(after) - set(before) == {"AGENTS.md"}
+    assert {k: after[k] for k in before} == before
+    assert not (old_project / "reviews" / "beta").exists()
+    assert _section(out, "added").strip().startswith("AGENTS.md")
+    assert "world/World Seed.md" in _section(out, "kept")
+
+
+def test_refresh_uses_the_projects_own_set(run, scratch_root):
+    run("init", "Game", "--set", "gamedev", "--under", str(scratch_root / "Works"),
+        vault=scratch_root)
+    root = scratch_root / "Works" / "Game"
+    (root / "AGENTS.md").unlink()
+    (root / "world" / "Design Seed.md").unlink()
+    code, _, _ = run("init", "--refresh", str(root), vault=scratch_root)
+    assert code == 0
+    assert "mechanic_node" in (root / "AGENTS.md").read_text(encoding="utf-8")
+    assert (root / "world" / "Design Seed.md").exists()
+    assert not (root / "world" / "World Seed.md").exists()
+
+
+def test_refresh_reports_edited_files_and_leaves_them(run, scratch_root, old_project):
+    (old_project / "AGENTS.md").write_text("my own rules\n", encoding="utf-8")
+    (old_project / "world" / "World Seed.md").write_text("", encoding="utf-8")
+    (old_project / "world" / "canon" / "Mine.md").write_text("authored\n", encoding="utf-8")
+    before = _snapshot(old_project)
+    code, out, _ = run("init", "--refresh", "Sunstolen", vault=scratch_root)
+    assert code == 0
+    assert _snapshot(old_project) == before
+    different = _section(out, "different")
+    assert "AGENTS.md" in different and "world/World Seed.md" in different
+    assert "Mine.md" not in out
+
+
+def test_refresh_is_idempotent(run, scratch_root, old_project):
+    run("init", "--refresh", "Sunstolen", vault=scratch_root)
+    before = _snapshot(old_project)
+    code, out, _ = run("init", "--refresh", "Sunstolen", vault=scratch_root)
+    assert code == 0 and "added (0):" in out
+    assert _snapshot(old_project) == before
+
+
+def test_refresh_does_not_shadow_a_moved_note(run, scratch_root, old_project):
+    seed = old_project / "world" / "World Seed.md"
+    seed.rename(old_project / "world" / "Premise.md")
+    code, out, _ = run("init", "--refresh", "Sunstolen", vault=scratch_root)
+    assert code == 0 and not seed.exists()
+    assert "you have world/Premise.md" in _section(out, "kept")
+
+
+def test_refresh_follows_a_relocated_config_path(run, scratch_root, old_project):
+    note = old_project / "Sunstolen.md"
+    note.write_text(note.read_text(encoding="utf-8").replace(
+        "control/timeline/Timeline.md", "control/History.md"), encoding="utf-8")
+    (old_project / "control" / "timeline" / "Timeline.md").unlink()
+    code, _, _ = run("init", "--refresh", "Sunstolen", vault=scratch_root)
+    assert code == 0 and (old_project / "control" / "History.md").exists()
+    assert not (old_project / "control" / "timeline" / "Timeline.md").exists()
+
+
+@pytest.mark.parametrize("spec", ["plain", "missing"])
+def test_refresh_refuses_non_project(run, scratch_root, tmp_path, spec):
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "plain" / "Note.md").write_text("just a note\n", encoding="utf-8")
+    code, _, err = run("init", "--refresh", str(tmp_path / spec), vault=scratch_root)
+    assert code != 0 and "not a scribectl project" in err
+    assert [p.name for p in (tmp_path / "plain").iterdir()] == ["Note.md"]
+    assert not (tmp_path / "missing").exists()
+
+
+@pytest.mark.parametrize("flag", [("--set", "essay"), ("--under", "x")])
+def test_refresh_refuses_set_and_under(run, scratch_root, old_project, flag):
+    code, _, err = run("init", "--refresh", "Sunstolen", *flag, vault=scratch_root)
+    assert code != 0 and "--refresh" in err
+    assert not (old_project / "AGENTS.md").exists()
+
+
+@pytest.mark.parametrize("target", ["outside.md", "absent.md"])
+def test_refresh_never_writes_through_a_file_symlink(
+        run, scratch_root, old_project, tmp_path, target):
+    (tmp_path / "outside.md").write_text("keep\n", encoding="utf-8")
+    (old_project / "AGENTS.md").symlink_to(tmp_path / target)
+    code, out, _ = run("init", "--refresh", "Sunstolen", vault=scratch_root)
+    assert code == 0 and "outside the project" in _section(out, "different")
+    assert (tmp_path / "outside.md").read_text(encoding="utf-8") == "keep\n"
+    assert not (tmp_path / "absent.md").exists()
+
+
+def test_refresh_refuses_a_directory_symlink_leading_outside(
+        run, scratch_root, old_project, tmp_path):
+    shutil.rmtree(old_project / "world")
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (old_project / "world").symlink_to(outside, target_is_directory=True)
+    code, _, err = run("init", "--refresh", "Sunstolen", vault=scratch_root)
+    assert code != 0 and "outside" in err
+    assert not list(outside.iterdir())
+    assert not (old_project / "AGENTS.md").exists()  # nothing written at all

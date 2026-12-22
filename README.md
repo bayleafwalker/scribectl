@@ -57,7 +57,8 @@ The vault root defaults to `/media/Creative`; set `SCRIBECTL_VAULT` to yours.
 Start a project inside it with `scribectl init "<name>" --set fiction`
 (or `--set gamedev`, `--set essay` for standalone nonfiction drafted from
 captured notes, or `--set listening` for a place overheard through partial
-sources), then read [docs/GUIDE.md](docs/GUIDE.md) — the writer's
+sources; `scribectl init --refresh "<name>"`
+adds starter files an older project lacks), then read [docs/GUIDE.md](docs/GUIDE.md) — the writer's
 guide is the front door.
 
 Dispatch (the agent layer) is optional and pluggable: the default runner
