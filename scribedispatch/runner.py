@@ -51,6 +51,13 @@ class ClaudeRunner:
         return proc.stdout.strip()
 
 
+def codex_home() -> Path:
+    """A Codex home of the dispatcher's own: the writer's everyday one carries
+    global instructions and config that would leak into drafts."""
+    return Path(os.environ.get("SCRIBE_DISPATCH_CODEX_HOME")
+                or Path.home() / ".config" / "scribectl" / "codex")
+
+
 class CodexRunner:
     name = "codex"
 
@@ -59,20 +66,28 @@ class CodexRunner:
         self.timeout = timeout
 
     def reachable(self) -> bool:
-        return shutil.which("codex") is not None
+        return shutil.which("codex") is not None and (codex_home() / "auth.json").is_file()
 
     def generate(self, skill: str, prompt: str) -> str:
+        if not self.model:
+            raise DispatchError("codex needs an explicit model, so drafts record what wrote them")
+        home = codex_home()
+        if not (home / "auth.json").is_file():
+            raise DispatchError(f"no Codex login in {home} — run: mkdir -p {home} && "
+                                f"CODEX_HOME={home} codex login")
+        if any((home / n).exists() for n in ("AGENTS.md", "AGENTS.override.md")):
+            raise DispatchError(f"{home} has global instructions; remove them")
         # An empty throwaway cwd keeps repo instructions out of the prompt; the
         # read-only sandbox means only the dispatcher's landing ever writes.
         with tempfile.TemporaryDirectory(prefix="scribe-codex-") as tmp:
             last = Path(tmp) / "last-message.md"
             cmd = ["codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check",
-                   "--ephemeral", "--color", "never", "--output-last-message", str(last)]
-            if self.model:
-                cmd += ["--model", self.model]
+                   "--ephemeral", "--color", "never", "--output-last-message", str(last),
+                   "--model", self.model]
             try:
                 proc = subprocess.run(cmd + ["-"], input=prompt, capture_output=True,
-                                      text=True, timeout=self.timeout, cwd=tmp)
+                                      text=True, timeout=self.timeout, cwd=tmp,
+                                      env={**os.environ, "CODEX_HOME": str(home)})
             except FileNotFoundError as e:
                 raise DispatchError("codex CLI not found on PATH") from e
             except subprocess.TimeoutExpired as e:
@@ -126,7 +141,7 @@ class OpenAIRunner:
             raise DispatchError(f"openai-compatible endpoint failed on {skill}: {e}") from e
         try:
             return data["choices"][0]["message"]["content"].strip()
-        except (KeyError, IndexError) as e:
+        except (KeyError, IndexError, TypeError, AttributeError) as e:
             raise DispatchError(f"unexpected completion shape: {json.dumps(data)[:300]}") from e
 
 

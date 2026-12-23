@@ -14,7 +14,6 @@ import yaml
 from . import DispatchError, landing, skills
 from .vaultio import find_note, pack_for_sha, read_note, verify_pack, wikilinks
 
-_WORKING = re.compile(r"^## (introduced candidates|uncertainties)", re.IGNORECASE)
 _TAG = re.compile(r" \(refactor \d+\)$")
 
 
@@ -30,7 +29,7 @@ def paragraphs(body: str) -> list[tuple[int, int]]:
         if boundary and start is not None:
             spans.append((start, i))
             start = None
-        if _WORKING.match(s):
+        if landing.WORKING.match(s):
             break
         if not boundary and start is None:
             start = i

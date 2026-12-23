@@ -171,11 +171,17 @@ def _check_runners(r: Report) -> None:
                 r.fail(f"runner claude ({label}): claude CLI not on PATH")
         elif name == "codex":
             hit = shutil.which("codex")
-            if hit:
-                r.ok(f"runner codex ({label}): CLI at {hit} — auth not probed, "
-                     "a failed dispatch will say so loudly")
-            else:
+            home = Path(os.environ.get("SCRIBE_DISPATCH_CODEX_HOME")
+                        or Path.home() / ".config" / "scribectl" / "codex")
+            if not hit:
                 r.fail(f"runner codex ({label}): codex CLI not on PATH")
+            elif not (home / "auth.json").is_file():
+                r.fail(f"runner codex ({label}): no login in {home} "
+                       f"(CODEX_HOME={home} codex login)")
+            elif not model:
+                r.fail(f"runner codex ({label}): set an explicit model")
+            else:
+                r.ok(f"runner codex ({label}): CLI at {hit}, login in {home} — not probed")
         elif name == "openai":
             if not base:
                 r.fail(f"runner openai ({label}): no base_url configured")

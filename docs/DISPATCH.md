@@ -59,8 +59,8 @@ Neither is ever planned or fired by `watch`.
 `scribe-dispatch refactor --draft NAME` lists the draft's paragraphs;
 `--paragraph N --constraint "…"` (repeatable) lands a copy of the draft with
 that one paragraph replaced, as `<draft> (refactor K).md`. The source draft is
-never edited. The copy is an ordinary draft, so the review lanes treat it as
-one.
+never edited. The copy is an ordinary draft, and every refactor copy gets its own review
+lanes.
 
 `scribe-dispatch compare` runs several arrangements on one frozen pack:
 
@@ -73,8 +73,8 @@ arrangements:
     editor: {runner: claude}
   - name: several-angles
     drafts:
-      - {runner: codex, role: Lead with structure.}
-      - {runner: codex, role: Lead with voice.}
+      - {runner: codex, model: <model>, role: Lead with structure.}
+      - {runner: codex, model: <model>, role: Lead with voice.}
     editor: {runner: claude}
 ```
 
@@ -120,7 +120,7 @@ One abstraction, `Runner.generate(prompt) -> text`, these backends:
 
 | runner   | what it is | when |
 |----------|-----------|------|
-| `codex` | `codex exec` headless subprocess, read-only sandbox, empty working directory | subscription alternative to `claude` |
+| `codex` | `codex exec` headless subprocess, read-only sandbox, empty working directory, its own `CODEX_HOME` (`~/.config/scribectl/codex`, or `SCRIBE_DISPATCH_CODEX_HOME`; log in there once) so global instructions stay out; needs an explicit model | subscription alternative to `claude` |
 | `claude` | `claude -p` headless subprocess (installed, authenticated) | default; frontier quality for reviews and fills |
 | `openai` | OpenAI-compatible chat endpoint via stdlib urllib — vLLM on the RTX 3090 (`~/.config/vllm/` service pattern, port 8080) | local writer model; no per-token cost, private |
 | `fake`   | canned responses from a directory | contact tests; zero network |

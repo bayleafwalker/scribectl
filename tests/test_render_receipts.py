@@ -92,7 +92,7 @@ def test_receipts_cold_resume_and_altered_pack(project, capsys):
     assert code == 0 and data["schema"] == "scribectl.receipts/v1" and not data["hazards"]
     [row] = data["drafts"]
     assert row["pack"] == "verified" and row["canon_changed_since"] is False
-    assert row["pack_path"] == str(pack)
+    assert project / row["pack_path"] == pack
     assert snapshot(project) == before
 
     node = project / "world" / "canon" / "The Mist.md"
@@ -161,3 +161,57 @@ def test_effort_appends_only(project, capsys):
     data = json.loads(run(capsys, "receipts", "--json")[1])
     assert len(data["review_effort"]) == 2 and data["review_effort"][1].endswith("two lines")
     assert run(capsys, "effort", "Nope", "--minutes", "1", "--outcome", "kept")[0] != 0
+
+
+@pytest.mark.parametrize("heading", ["### Introduced candidates", "# Introduced candidates",
+                                     "**Introduced candidates**", " ## Uncertainties"])
+def test_beta_drops_working_notes_however_marked(project, capsys, heading):
+    draft(project, "Invented", f"Prose [[Mara Vey#Arc]] ![[map.png]].\n\n{heading}\n\n- a guild")
+    assert run(capsys, "beta")[0] == 0
+    text = next((project / "control" / "renders").glob("*.md")).read_text(encoding="utf-8")
+    assert "guild" not in text and "Arc" not in text and "map" not in text
+    assert "Prose Mara Vey" in text
+
+
+@pytest.mark.parametrize("body", ["Prose. %% open", "Prose.\n\nIntroduced candidates:\n- x"])
+def test_beta_refuses_what_it_cannot_clean(project, capsys, body):
+    draft(project, "Invented", body)
+    assert run(capsys, "beta")[0] != 0
+
+
+def test_beta_ignores_prose_links_and_keeps_human_edits(project, capsys):
+    other = project / "structure" / "scenes" / "Scene 01-02.md"
+    other.write_text("---\ntype: scene_card\nbook: 1\nchapter: 1\nscene: 2\n---\n\n# Two\n",
+                     encoding="utf-8")
+    draft(project, "Invented", "Once, see [[Scene 01-02|later]].")
+    code, out, _ = run(capsys, "beta")
+    assert code == 0 and "left out: Scene 01-02" in out
+    render = next((project / "control" / "renders").glob("*.md"))
+    render.write_text(render.read_text(encoding="utf-8") + "reader note\n", encoding="utf-8")
+    assert run(capsys, "beta")[0] != 0 and "reader note" in render.read_text(encoding="utf-8")
+
+
+def test_export_rebuilds_the_project(project, capsys, tmp_path):
+    sha, _ = freeze(capsys, project)
+    draft(project, "Invented", "Prose.", sha)
+    (project / "reviews" / "canon" / "Invented review.md").write_text(
+        f'---\ntype: review_report\nkind: canon\ntarget: "[[{CARD}]]"\n'
+        'draft: "[[Invented]]"\nverdict: clean\n---\n', encoding="utf-8")
+    ledger = project / "control" / "ratification" / "Ratification Log.md"
+    ledger.write_text(ledger.read_text(encoding="utf-8")
+                      + "\n- x (via [[Invented review]])\n", encoding="utf-8")
+    bundle = tmp_path / "export.json"
+    assert run(capsys, "receipts", "--export", str(bundle))[0] == 0
+    assert run(capsys, "receipts", "--export", str(bundle))[0] != 0
+    assert run(capsys, "receipts", "--export", str(project / "x.json"))[0] != 0
+    data = json.loads(bundle.read_text(encoding="utf-8"))
+    assert data["receipts"]["drafts"][0]["cited_in_ledger"]
+    rebuilt = tmp_path / "rebuilt"
+    for f in data["files"]:
+        path = rebuilt / f["path"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        assert f["encoding"] == "utf-8"
+        path.write_bytes(f["content"].encode("utf-8"))
+    original = {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    assert {p.relative_to(rebuilt): p.read_bytes()
+            for p in rebuilt.rglob("*") if p.is_file()} == original

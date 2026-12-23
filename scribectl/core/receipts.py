@@ -6,6 +6,7 @@ make any of it untrustworthy. Read-only.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import re
 from pathlib import Path
@@ -15,6 +16,7 @@ from .project import card_artifacts, ledger_links
 from .vault import DERIVED_TYPES, Vault, _parse
 
 SCHEMA = "scribectl.receipts/v1"
+EXPORT_SCHEMA = "scribectl.export/v1"
 SINGLETONS = ("ratification_log", "ratification_inbox", "voice_canon", "world_seed", "timeline")
 _SHA_LINE = re.compile(r"`pack-sha: ([0-9a-f]{12})`\n\n")
 _GENERATED = re.compile(r"^_Generated .*$|^`pack-sha: .*\n\n", re.MULTILINE)
@@ -63,6 +65,27 @@ def hazards(root: Path) -> list[str]:
     return out
 
 
+def export_files(root: Path) -> list[dict]:
+    """Every project file with its bytes and hash — drafts, packs, reviews,
+    ledger, canon, comparisons — so the project can be rebuilt from the export.
+    App and VCS dot-directories and regenerable renders are left out."""
+    out = []
+    for p in sorted(root.rglob("*")):
+        rel = p.relative_to(root)
+        if (not p.is_file() or any(part.startswith(".") and part != ".gitkeep"
+                                   for part in rel.parts)
+                or rel.parts[:2] == ("control", "renders")):
+            continue
+        data = p.read_bytes()
+        try:
+            encoding, content = "utf-8", data.decode("utf-8")
+        except UnicodeDecodeError:
+            encoding, content = "base64", base64.b64encode(data).decode("ascii")
+        out.append({"path": rel.as_posix(), "sha256": hashlib.sha256(data).hexdigest(),
+                    "encoding": encoding, "content": content})
+    return out
+
+
 def receipts(vault: Vault, ts, pack_output: Path, only_card: str | None = None) -> list[dict]:
     rows: list[dict] = []
     ledger = ledger_links(vault)
@@ -81,7 +104,9 @@ def receipts(vault: Vault, ts, pack_output: Path, only_card: str | None = None) 
                    "runner": note.meta.get("runner"), "model": note.meta.get("model"),
                    "reviews": [r for r in art["reviews"] if r["draft"] == name],
                    "canon_changed_since": None,
-                   "cited_in_ledger": name in ledger}
+                   # Sweep receipts cite the review that proposed the fact.
+                   "cited_in_ledger": name in ledger or any(
+                       r["name"] in ledger for r in art["reviews"] if r["draft"] == name)}
             hits = sorted(pack_output.glob(f"*-{sha}-context.md")) if sha and pack_output.is_dir() else []
             if not sha:
                 row["pack"] = "not recorded"
@@ -89,7 +114,8 @@ def receipts(vault: Vault, ts, pack_output: Path, only_card: str | None = None) 
                 row["pack"] = "missing"
             else:
                 text = hits[0].read_text(encoding="utf-8")
-                row["pack_path"] = str(hits[0])
+                row["pack_path"] = (str(hits[0].relative_to(vault.root))
+                                    if hits[0].is_relative_to(vault.root) else str(hits[0]))
                 if not pack_verifies(text, sha):
                     row["pack"] = "altered"
                 else:

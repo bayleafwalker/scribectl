@@ -30,8 +30,8 @@ import yaml
 
 from .config import DEFAULTS, DEFAULT_ROOTS, ProjectConfig, discover_projects, vault_roots
 from .core.contextpack import build_pack
-from .core.receipts import SCHEMA, hazards, receipts
-from .core.render import build_beta_pack
+from .core.receipts import EXPORT_SCHEMA, SCHEMA, export_files, hazards, receipts
+from .core.render import build_beta_pack, unedited
 from .core.miningpack import build_mining_pack, build_reconciliation_pack
 from .core.digest import build_digest, render_digest
 from .doctor import run_doctor
@@ -221,8 +221,8 @@ def cmd_beta(args) -> int:
     out = Path(args.out) if args.out else \
         cfg.roots["control"] / "renders" / f"{cfg.name} (beta pack).md"
     # Regenerating replaces an earlier render and nothing else.
-    if out.exists() and _note_type(out) != "beta_pack":
-        raise CLIError(f"refusing to overwrite {out}: it is not a beta pack")
+    if out.exists() and not unedited(out.read_text(encoding="utf-8", errors="replace")):
+        raise CLIError(f"refusing to overwrite {out}: it is not an unedited beta pack")
     _replace_text_atomic(out, pack.markdown)
     print(f"wrote {out}  (sha {pack.sha}, {len(pack.included)} draft(s))")
     for card, draft in pack.included:
@@ -242,14 +242,28 @@ def cmd_receipts(args) -> int:
     if args.card and not rows:
         print(f"no drafts for [[{args.card}]]", file=sys.stderr)
     broken = [r for r in rows if r["pack"] in ("missing", "altered")]
-    if args.json:
+    if args.export:
+        dest = Path(args.export).resolve()
+        if args.card:
+            raise CLIError("--export covers the whole project; drop --card")
+        if dest.exists() or dest.is_relative_to(cfg.root.resolve()):
+            raise CLIError(f"--export needs a new file outside the project: {dest}")
+    if args.json or args.export:
         effort = cfg.roots["control"] / "effort" / EFFORT_NOTE
-        print(json.dumps({"schema": SCHEMA, "project": cfg.name, "drafts": rows,
+        report = json.dumps({"schema": SCHEMA, "project": cfg.name, "drafts": rows,
                           "hazards": found,
                           "review_effort": [l[2:] for l in effort.read_text(encoding="utf-8").splitlines()
                                             if l.startswith("- ")] if effort.is_file() else []},
-                         ensure_ascii=False, indent=2, default=str))
-    else:
+                            ensure_ascii=False, indent=2, default=str)
+    if args.export:
+        bundle = {"schema": EXPORT_SCHEMA, "receipts": json.loads(report),
+                  "files": export_files(cfg.root)}
+        with open(args.export, "x", encoding="utf-8") as f:
+            json.dump(bundle, f, ensure_ascii=False, indent=1)
+        print(f"wrote {args.export}  ({len(bundle['files'])} files — private: full project text)")
+    if args.json:
+        print(report)
+    elif not args.export:
         for r in rows:
             moved = " (canon changed since)" if r["canon_changed_since"] else ""
             print(f"{r['card']}: {r['draft']}  pack {r['pack_sha'] or '-'} {r['pack']}{moved}")
@@ -1121,7 +1135,9 @@ def _parser() -> argparse.ArgumentParser:
                        help="verify every draft's frozen pack and list sync hazards (read-only)")
     p.add_argument("-p", "--project")
     p.add_argument("--card")
-    p.add_argument("--json", action="store_true", help=f"export as {SCHEMA}")
+    p.add_argument("--json", action="store_true", help=f"report as {SCHEMA}")
+    p.add_argument("--export", metavar="FILE",
+                   help=f"write every project file, hashed, as {EXPORT_SCHEMA}")
     p.set_defaults(fn=cmd_receipts)
 
     p = sub.add_parser("effort", help="record the review effort a card's draft took")

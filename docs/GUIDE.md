@@ -352,8 +352,10 @@ regenerating replaces it and nothing reads it back. It does not need Longform.
 `scribectl receipts` lists every draft with its frozen pack, checks the pack
 still matches its hash, says whether canon has moved since, and reports sync
 hazards (conflict copies, two files with one name, half-written notes). It
-exits non-zero on a hazard or a broken pack and writes nothing; `--json` is a
-versioned export of the same. A sweep refuses to write into a name that two
+exits non-zero on a hazard or a broken pack and writes nothing into the
+project; `--json` is a versioned report. `--export FILE` writes every project
+file with its hash into one new file outside the project, enough to rebuild it.
+That file holds your full text: keep it private. A sweep refuses to write into a name that two
 files share, or over a file that changed while it was running.
 
 `scribectl effort "<card>" --minutes N --outcome kept|reworked|rejected`

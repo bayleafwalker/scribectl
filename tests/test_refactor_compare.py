@@ -147,7 +147,7 @@ def test_compare_records_a_provider_failure(env, tmp_path):
         assert c["rejected"] and all(s["error"] for s in c["stages"])
 
 
-def test_codex_runner_is_read_only_and_fails_loudly(monkeypatch):
+def test_codex_runner_is_isolated_read_only_and_fails_loudly(monkeypatch, tmp_path):
     calls = {}
 
     def fake_run(cmd, **kw):
@@ -156,12 +156,19 @@ def test_codex_runner_is_read_only_and_fails_loudly(monkeypatch):
         return subprocess.CompletedProcess(cmd, 0, "noise", "")
 
     monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    with pytest.raises(DispatchError, match="model"):
+        runner.make_runner("codex").generate("body_fill", "PROMPT")
     codex = runner.make_runner("codex", model="m1")
+    monkeypatch.setenv("SCRIBE_DISPATCH_CODEX_HOME", str(tmp_path))
+    with pytest.raises(DispatchError, match="codex login"):
+        codex.generate("body_fill", "PROMPT")
+    (tmp_path / "auth.json").write_text("{}", encoding="utf-8")
     assert codex.generate("body_fill", "PROMPT") == "drafted"
     cmd = calls["cmd"]
     assert cmd[cmd.index("--sandbox") + 1] == "read-only" and cmd[-1] == "-"
     assert cmd[cmd.index("--model") + 1] == "m1" and calls["kw"]["input"] == "PROMPT"
     assert not Path(calls["kw"]["cwd"]).exists()
+    assert calls["kw"]["env"]["CODEX_HOME"] == str(tmp_path)
 
     for result, message in ((subprocess.CompletedProcess([], 1, "", "quota"), "quota"),
                             (subprocess.CompletedProcess([], 0, "", ""), "nothing")):
@@ -177,3 +184,41 @@ def test_compare_refuses_an_unfillable_card(env, tmp_path):
     assert main(["compare", "run", "--out", str(out), "--card", CARD, "--fake-dir", str(fake),
                  "--arrangements", str(arrangements(tmp_path))]) == 2
     assert not out.exists()
+
+
+def test_refactor_copies_get_their_own_reviews(env, capsys):
+    project, fake = env
+    source(project)
+    (fake / "review_canon.md").write_text("verdict: clean\n", encoding="utf-8")
+    (fake / "review_voice.md").write_text("verdict: clean\n", encoding="utf-8")
+    (fake / "refactor.md").write_text("Revised.", encoding="utf-8")
+    fk = ["--runner", "fake", "--fake-dir", str(fake)]
+    assert main(["run", *fk]) == 0
+    assert main(["refactor", "--draft", "Invented", "--paragraph", "1",
+                 "--constraint", "x", *fk]) == 0
+    capsys.readouterr()
+    assert main(["plan", *fk]) == 0
+    out = capsys.readouterr().out
+    assert out.count("Invented (refactor 1)") == 2 and "fully reviewed" not in out
+
+
+def test_compare_survives_a_crashing_backend(env, tmp_path, monkeypatch):
+    project, fake = env
+    def boom(self, skill, prompt):
+        raise AttributeError("content is null")
+    monkeypatch.setattr(runner.FakeRunner, "generate", boom)
+    out = tmp_path / "cmp"
+    assert main(["compare", "run", "--out", str(out), "--card", CARD, "--fake-dir", str(fake),
+                 "--arrangements", str(arrangements(tmp_path))]) == 0
+    key = json.loads((out / "sealed" / "key.json").read_text(encoding="utf-8"))
+    assert all("content is null" in s["error"]
+               for c in key["candidates"].values() for s in c["stages"])
+
+
+@pytest.mark.parametrize("route", ["{runner: claude, temperature: 1}", "{runner: codex}"])
+def test_compare_refuses_misleading_routes(tmp_path, route):
+    path = tmp_path / "a.yaml"
+    path.write_text(f"arrangements:\n  - {{name: a, drafts: [{route}]}}\n"
+                    "  - {name: b, drafts: [{runner: fake}]}\n", encoding="utf-8")
+    with pytest.raises(DispatchError):
+        compare.load_arrangements(path)

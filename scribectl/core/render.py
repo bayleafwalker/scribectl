@@ -10,11 +10,12 @@ import hashlib
 import re
 from dataclasses import dataclass
 
-from .project import card_artifacts
 from .vault import Vault, Note
 
 # The voicer's working notes (.agents/skills/body_fill.md) are not manuscript.
-WORKING_SECTIONS = ("introduced candidates", "uncertainties")
+# Models drift on how they mark them, so any heading level and bold count too.
+_HEADING = re.compile(r"^\s*(#{1,6})\s+(.*)$")
+_BOLD = re.compile(r"^\s*(\*\*|__)(.+?)\1:?\s*$")
 _COMMENT = re.compile(r"%%.*?%%|<!--.*?-->", re.DOTALL)
 _LINK = re.compile(r"!?\[\[([^\]|]+?)(?:\|([^\]]+))?\]\]")
 
@@ -27,20 +28,54 @@ class BetaPack:
     omitted: list[str]                # cards with no draft yet
 
 
+def _is_working(title: str) -> bool:
+    title = title.strip(" \t*_:-").lower()
+    return title.startswith("introduced candidates") or title == "uncertainties"
+
+
 def reader_text(body: str) -> str:
     """A draft as a reader should see it: working sections and comments removed,
-    wikilinks flattened to their display text."""
+    wikilinks flattened to their display text. Refuses rather than guesses when
+    a comment is left open or a working title survives."""
+    text = _COMMENT.sub("", body)
+    if "%%" in text or "<!--" in text:
+        raise ValueError("a comment is opened and never closed")
     out: list[str] = []
-    skipping = False
-    for line in _COMMENT.sub("", body).splitlines():
-        if line.startswith("## ") or line.startswith("# "):
-            title = line.lstrip("#").strip().lower()
-            skipping = line.startswith("## ") and title.startswith(WORKING_SECTIONS)
-        if not skipping:
+    skip_level = 0      # heading level of the working section being skipped
+    for line in text.splitlines():
+        heading, bold = _HEADING.match(line), _BOLD.match(line)
+        if heading or bold:
+            level = len(heading.group(1)) if heading else 2
+            if _is_working(heading.group(2) if heading else bold.group(2)):
+                skip_level = min(skip_level or level, level)
+            elif heading and level <= skip_level:
+                skip_level = 0
+        if not skip_level:
             out.append(line)
+    for line in out:
+        bare = line.strip(" \t>#*_:-").lower()
+        if bare.startswith("introduced candidates") or bare == "uncertainties":
+            raise ValueError(f"working notes would ship: {line.strip()!r}")
     text = "\n".join(out)
-    text = _LINK.sub(lambda m: m.group(2) or m.group(1), text)
+    text = re.sub(r"!\[\[[^\]]*\]\]", "", text)
+    text = _LINK.sub(lambda m: m.group(2) or m.group(1).split("#")[0], text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _stamp(body: str) -> str:
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:12]
+
+
+_RENDERED = re.compile(r"\A---\ntype: beta_pack\nbeta_sha: ([0-9a-f]{12})\n---\n\n"
+                       r"(.*)\n_Beta copy \1\. Generated; edits here are not read back\._\n\Z",
+                       re.DOTALL)
+
+
+def unedited(rendered: str) -> bool:
+    """Is this file exactly what a render wrote? A hand-edited copy is not ours
+    to replace."""
+    m = _RENDERED.match(rendered)
+    return bool(m) and _stamp(m.group(2)) == m.group(1)
 
 
 def _order(card: Note, position_fields) -> tuple:
@@ -61,7 +96,10 @@ def build_beta_pack(vault: Vault, ts, title: str, front: str = "",
     used: set[str] = set()
     chunks: list[str] = []
     for card in sorted(vault.by_type(ts.card_type), key=lambda c: _order(c, ts.position_fields)):
-        drafts = card_artifacts(vault, card.name)["drafts"]
+        # The draft's own `card:` field only: a prose link to another card
+        # must not make this draft that card's chapter.
+        drafts = sorted(n.name for n in vault.by_type("draft")
+                        if card.name in n.links("card"))
         if not drafts:
             omitted.append(card.name)
             continue
@@ -71,7 +109,10 @@ def build_beta_pack(vault: Vault, ts, title: str, front: str = "",
             continue
         draft = chosen[0] if chosen else drafts[0]
         used.add(draft)
-        text = reader_text(vault.notes[draft].body)
+        try:
+            text = reader_text(vault.notes[draft].body)
+        except ValueError as e:
+            raise ValueError(f"draft {draft!r}: {e}") from e
         if not text:
             raise ValueError(f"draft {draft!r} has no reader-facing text")
         included.append((card.name, draft))
@@ -89,7 +130,7 @@ def build_beta_pack(vault: Vault, ts, title: str, front: str = "",
         parts.append(reader_text(front))
     parts.append("\n\n* * *\n\n".join(chunks))
     body = "\n\n".join(parts) + "\n"
-    sha = hashlib.sha256(body.encode("utf-8")).hexdigest()[:12]
+    sha = _stamp(body)
     md = (f"---\ntype: beta_pack\nbeta_sha: {sha}\n---\n\n{body}\n"
           f"_Beta copy {sha}. Generated; edits here are not read back._\n")
     return BetaPack(md, sha, included, omitted)

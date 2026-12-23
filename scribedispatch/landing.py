@@ -8,6 +8,7 @@ agent failed to state parses as `issues`: fail toward the writer looking.
 """
 from __future__ import annotations
 
+import re
 from datetime import date
 from pathlib import Path
 
@@ -24,11 +25,17 @@ def strip_frontmatter(body: str) -> str:
     return body
 
 
+# Where the voicer's working notes start, however the model marked them.
+WORKING = re.compile(r"(?im)^\s*(?:#{1,6}\s+|\*\*|__)?\s*(?:introduced candidates|uncertainties\b)")
+
+
 def write_new(path: Path, text: str) -> Path:
-    if path.exists():
-        raise DispatchError(f"refusing to overwrite existing file: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    try:
+        with path.open("x", encoding="utf-8") as f:   # exclusive: no race
+            f.write(text)
+    except FileExistsError as e:
+        raise DispatchError(f"refusing to overwrite existing file: {path}") from e
     return path
 
 
