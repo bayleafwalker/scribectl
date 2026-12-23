@@ -26,7 +26,11 @@ def strip_frontmatter(body: str) -> str:
 
 
 # Where the voicer's working notes start, however the model marked them.
-WORKING = re.compile(r"(?im)^\s*(?:#{1,6}\s+|\*\*|__)?\s*(?:introduced candidates|uncertainties\b)")
+# Unmarked, only a line that is nothing but the title counts: prose may begin
+# with either word.
+_TITLE = r"(?:\d+[.)]\s*)?(?:introduced candidates|uncertainties)"
+WORKING = re.compile(rf"(?i)^\s*(?:(?:#{{1,6}}\s+|\*\*|__)\s*{_TITLE}\b"
+                     rf"|{_TITLE}\s*(?:\([^)]*\))?\s*:?\s*$)")
 
 
 def write_new(path: Path, text: str) -> Path:

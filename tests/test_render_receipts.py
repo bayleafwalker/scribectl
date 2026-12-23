@@ -164,7 +164,9 @@ def test_effort_appends_only(project, capsys):
 
 
 @pytest.mark.parametrize("heading", ["### Introduced candidates", "# Introduced candidates",
-                                     "**Introduced candidates**", " ## Uncertainties"])
+                                     "**Introduced candidates**", " ## Uncertainties",
+                                     "## Uncertainties (none)", "## Uncertainties and choices",
+                                     "**Uncertainties (3)**", "## 2. Introduced candidates"])
 def test_beta_drops_working_notes_however_marked(project, capsys, heading):
     draft(project, "Invented", f"Prose [[Mara Vey#Arc]] ![[map.png]].\n\n{heading}\n\n- a guild")
     assert run(capsys, "beta")[0] == 0

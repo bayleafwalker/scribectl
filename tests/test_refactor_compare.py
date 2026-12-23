@@ -11,6 +11,7 @@ import pytest
 from scribectl.core.vault import Vault
 from scribedispatch import DispatchError, compare, engine, runner
 from scribedispatch.cli import main
+from scribedispatch.refactor import paragraphs
 
 CARD = "Scene 01-01"
 BODY = ("# Title\n\nFirst invented paragraph.\n\nSecond invented paragraph\nover two lines.\n\n"
@@ -222,3 +223,9 @@ def test_compare_refuses_misleading_routes(tmp_path, route):
                     "  - {name: b, drafts: [{runner: fake}]}\n", encoding="utf-8")
     with pytest.raises(DispatchError):
         compare.load_arrangements(path)
+
+
+def test_prose_beginning_with_a_working_word_is_still_a_paragraph():
+    body = "One.\n\nUncertainties plagued her.\n\nThree.\n\n## 2. Introduced candidates\n\n- x\n"
+    assert len(paragraphs(body)) == 3
+    assert len(paragraphs("One.\n\nUncertainties (none)\n\n- x\n")) == 1

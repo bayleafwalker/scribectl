@@ -246,8 +246,8 @@ def cmd_receipts(args) -> int:
         dest = Path(args.export).resolve()
         if args.card:
             raise CLIError("--export covers the whole project; drop --card")
-        if dest.exists() or dest.is_relative_to(cfg.root.resolve()):
-            raise CLIError(f"--export needs a new file outside the project: {dest}")
+        if dest.exists() or not dest.parent.is_dir() or dest.is_relative_to(cfg.root.resolve()):
+            raise CLIError(f"--export needs a new file in an existing directory outside the project: {dest}")
     if args.json or args.export:
         effort = cfg.roots["control"] / "effort" / EFFORT_NOTE
         report = json.dumps({"schema": SCHEMA, "project": cfg.name, "drafts": rows,

@@ -355,8 +355,10 @@ hazards (conflict copies, two files with one name, half-written notes). It
 exits non-zero on a hazard or a broken pack and writes nothing into the
 project; `--json` is a versioned report. `--export FILE` writes every project
 file with its hash into one new file outside the project, enough to rebuild it.
-That file holds your full text: keep it private. A sweep refuses to write into a name that two
-files share, or over a file that changed while it was running.
+That file holds your full text: keep it private. It covers the project folder
+only, not source notes elsewhere in the vault or comparisons written elsewhere
+with `--out`. A sweep refuses to write into a name that two files share, or over
+a file that changed while it was running.
 
 `scribectl effort "<card>" --minutes N --outcome kept|reworked|rejected`
 records what reviewing a draft cost you, in `control/effort/Review effort.md`.

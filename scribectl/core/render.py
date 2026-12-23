@@ -28,9 +28,13 @@ class BetaPack:
     omitted: list[str]                # cards with no draft yet
 
 
+def _title(text: str) -> str:
+    """A title without its markers or the numbering the prompt invites."""
+    return re.sub(r"^\d+[.)]\s*", "", text.strip(" \t>#*_:-")).strip(" \t*_:-").lower()
+
+
 def _is_working(title: str) -> bool:
-    title = title.strip(" \t*_:-").lower()
-    return title.startswith("introduced candidates") or title == "uncertainties"
+    return _title(title).startswith(("introduced candidates", "uncertainties"))
 
 
 def reader_text(body: str) -> str:
@@ -53,8 +57,11 @@ def reader_text(body: str) -> str:
         if not skip_level:
             out.append(line)
     for line in out:
-        bare = line.strip(" \t>#*_:-").lower()
-        if bare.startswith("introduced candidates") or bare == "uncertainties":
+        # Unmarked lines: only one that reads as a title, so prose may still
+        # begin with the word.
+        bare = _title(line)
+        if bare.startswith("introduced candidates") or \
+                re.fullmatch(r"uncertainties(\s*\(.*\))?", bare):
             raise ValueError(f"working notes would ship: {line.strip()!r}")
     text = "\n".join(out)
     text = re.sub(r"!\[\[[^\]]*\]\]", "", text)
