@@ -1,0 +1,163 @@
+"""Beta render-out, receipts, effort and sweep sync safety — on fixture copies."""
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from scribectl import cli
+from scribectl.core.vault import Vault
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+CARD = "Scene 01-01"
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch) -> Path:
+    root = tmp_path / "ff"
+    shutil.copytree(FIXTURES / "fertile-flames", root)
+    monkeypatch.setenv("SCRIBECTL_VAULT", str(root))
+    monkeypatch.chdir(tmp_path)
+    return root
+
+
+def run(capsys, *argv) -> tuple[int, str, str]:
+    code = cli.main(list(argv))
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+def draft(root: Path, name: str, body: str, sha: str = "") -> Path:
+    path = root / "body" / "drafts" / f"{name}.md"
+    path.write_text(f'---\ntype: draft\ncard: "[[{CARD}]]"\n'
+                    + (f"pack_sha: {sha}\n" if sha else "")
+                    + f"---\n\n{body}\n", encoding="utf-8")
+    return path
+
+
+def freeze(capsys, root: Path) -> tuple[str, Path]:
+    code, out, _ = run(capsys, "pack", CARD)
+    assert code == 0
+    path = next((root / "control" / "context-packs").glob("*-context.md"))
+    return path.name.split("-context")[0].rsplit("-", 1)[1], path
+
+
+def snapshot(root: Path) -> dict:
+    return {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def test_beta_strips_working_notes_and_is_stable(project, capsys):
+    draft(project, "Invented", "# One\n\nThe lamp in [[Mara Vey|her]] hand. %% private %%\n\n"
+          "## Introduced candidates\n\n- a secret guild\n\n## Uncertainties\n\n- none")
+    (project / "body" / "Front Matter.md").write_text("For invented readers.\n", encoding="utf-8")
+    before = snapshot(project)
+    assert run(capsys, "beta")[0] == 0
+    out = project / "control" / "renders" / "Fertile Flames (beta pack).md"
+    text = out.read_text(encoding="utf-8")
+    assert "The lamp in her hand." in text and "For invented readers." in text
+    for leaked in ("secret guild", "private", "Uncertainties", "[["):
+        assert leaked not in text
+    assert run(capsys, "beta")[0] == 0 and out.read_text(encoding="utf-8") == text
+    assert {p: b for p, b in snapshot(project).items() if p != out} == before
+    assert out.stem not in Vault.load(project).notes
+
+
+def test_beta_never_chooses_between_drafts(project, capsys):
+    draft(project, "Invented", "First.")
+    draft(project, "Invented (v2)", "Second.")
+    code, _, err = run(capsys, "beta")
+    assert code != 0 and "--pick" in err
+    assert not (project / "control" / "renders").exists()
+    assert run(capsys, "beta", "--pick", "Invented (v2)")[0] == 0
+    code, _, err = run(capsys, "beta", "--pick", "Invented", "--pick", "Nope")
+    assert code != 0 and "Nope" in err
+
+
+def test_beta_refuses_to_overwrite_a_human_note(project, capsys):
+    draft(project, "Invented", "First.")
+    note = project / "mine.md"
+    note.write_text("my own words\n", encoding="utf-8")
+    assert run(capsys, "beta", "--out", str(note))[0] != 0
+    assert note.read_text(encoding="utf-8") == "my own words\n"
+
+
+def test_receipts_cold_resume_and_altered_pack(project, capsys):
+    sha, pack = freeze(capsys, project)
+    draft(project, "Invented", "Prose.", sha)
+    before = snapshot(project)
+    code, out, _ = run(capsys, "receipts", "--json")
+    data = json.loads(out)
+    assert code == 0 and data["schema"] == "scribectl.receipts/v1" and not data["hazards"]
+    [row] = data["drafts"]
+    assert row["pack"] == "verified" and row["canon_changed_since"] is False
+    assert row["pack_path"] == str(pack)
+    assert snapshot(project) == before
+
+    node = project / "world" / "canon" / "The Mist.md"
+    node.write_text(node.read_text(encoding="utf-8").replace(
+        "## Ratified facts", "## Ratified facts\n\n- The Mist hums."), encoding="utf-8")
+    assert json.loads(run(capsys, "receipts", "--json")[1])["drafts"][0]["canon_changed_since"]
+
+    pack.write_text(pack.read_text(encoding="utf-8")[:-40], encoding="utf-8")  # partial sync
+    code, out, _ = run(capsys, "receipts")
+    assert code == 1 and "altered" in out
+    pack.unlink()
+    code, out, _ = run(capsys, "receipts")
+    assert code == 1 and "missing" in out
+
+
+def test_receipts_reports_sync_hazards(project, capsys):
+    ledger = project / "control" / "ratification" / "Ratification Log.md"
+    shutil.copy(ledger, ledger.with_name("Ratification Log.sync-conflict-1.md"))
+    (project / "body" / "drafts" / "half.md").write_text("---\ntype: dra", encoding="utf-8")
+    (project / "body" / "drafts" / "Mara Vey.md").write_text("x\n", encoding="utf-8")
+    code, out, _ = run(capsys, "receipts")
+    assert code == 1
+    for expected in ("conflict copy", "more than one ratification_log",
+                     "unterminated frontmatter", "name used twice"):
+        assert expected in out
+
+
+def inbox(root: Path) -> Path:
+    path = root / "control" / "ratification" / "Inbox.md"
+    path.write_text('---\ntype: ratification_inbox\n---\n\n- [x] "The Mist hums." → [[The Mist]]\n',
+                    encoding="utf-8")
+    return path
+
+
+def test_sweep_refuses_ambiguous_target(project, capsys):
+    path = inbox(project)
+    node = project / "world" / "canon" / "The Mist.md"
+    copy = project / "body" / "The Mist.md"
+    shutil.copy(node, copy)
+    before = (node.read_bytes(), copy.read_bytes(), path.read_bytes())
+    code, _, err = run(capsys, "ratify", "--sweep")
+    assert code == 0 and "names 2 files" in err
+    assert (node.read_bytes(), copy.read_bytes(), path.read_bytes()) == before
+
+
+def test_sweep_does_not_overwrite_a_concurrent_edit(project, capsys, monkeypatch):
+    inbox(project)
+    node = project / "world" / "canon" / "The Mist.md"
+    real = cli.append_bullets
+
+    def racing(text, section, bullets):
+        node.write_text(text + "\nsynced from the other device\n", encoding="utf-8")
+        return real(text, section, bullets)
+
+    monkeypatch.setattr(cli, "append_bullets", racing)
+    code, _, err = run(capsys, "ratify", "--sweep")
+    assert code != 0 and "changed during the sweep" in err
+    assert "synced from the other device" in node.read_text(encoding="utf-8")
+    assert "The Mist hums." not in node.read_text(encoding="utf-8")
+
+
+def test_effort_appends_only(project, capsys):
+    assert run(capsys, "effort", CARD, "--minutes", "12", "--outcome", "reworked")[0] == 0
+    assert run(capsys, "effort", CARD, "--minutes", "3", "--outcome", "kept",
+               "--note", "two\nlines")[0] == 0
+    data = json.loads(run(capsys, "receipts", "--json")[1])
+    assert len(data["review_effort"]) == 2 and data["review_effort"][1].endswith("two lines")
+    assert run(capsys, "effort", "Nope", "--minutes", "1", "--outcome", "kept")[0] != 0

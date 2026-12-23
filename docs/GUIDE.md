@@ -336,3 +336,28 @@ exist for scripting; if you are typing an escaped apostrophe, use the inbox.
 | ideation captured into the loop | brainstorm skill exit protocol (capture → propose → mine) | — (#1094 done) |
 | local/no-cost model fills | claude runner only | #1075/#1076 vllm + routing |
 | dispatch in the real vault | engine only | after 1074 verdict → #1080 |
+
+## Beta readers
+
+`scribectl beta` compiles the drafts, in card order, into one sha-stamped file
+at `control/renders/<project> (beta pack).md` (or `--out`). Write
+`body/Front Matter.md` to put your own text in front. Working sections
+(`Introduced candidates`, `Uncertainties`), `%% comments %%` and wikilink
+brackets are removed. A card with several drafts stops the render until you
+name one with `--pick "<draft name>"`. This is a render, not a copy to edit:
+regenerating replaces it and nothing reads it back. It does not need Longform.
+
+## Coming back after a break, or after sync trouble
+
+`scribectl receipts` lists every draft with its frozen pack, checks the pack
+still matches its hash, says whether canon has moved since, and reports sync
+hazards (conflict copies, two files with one name, half-written notes). It
+exits non-zero on a hazard or a broken pack and writes nothing; `--json` is a
+versioned export of the same. A sweep refuses to write into a name that two
+files share, or over a file that changed while it was running.
+
+`scribectl effort "<card>" --minutes N --outcome kept|reworked|rejected`
+records what reviewing a draft cost you, in `control/effort/Review effort.md`.
+
+Paragraph revision and blind model comparison are dispatch commands; see
+[DISPATCH.md](DISPATCH.md).

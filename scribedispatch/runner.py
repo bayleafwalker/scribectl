@@ -6,14 +6,15 @@ openai  — any OpenAI-compatible chat endpoint via stdlib urllib; the local
 fake    — canned responses from a directory; the contact tests' zero-network
           backend
 
-codex joins as a fourth when its CLI is installed — the abstraction is the
-contract, not the vendor.
+codex   — `codex exec` headless subprocess, read-only sandbox
 """
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -48,6 +49,40 @@ class ClaudeRunner:
         if proc.returncode != 0:
             raise DispatchError(f"claude failed on {skill}: {proc.stderr.strip()[:500]}")
         return proc.stdout.strip()
+
+
+class CodexRunner:
+    name = "codex"
+
+    def __init__(self, model: str | None = None, timeout: int = 1200):
+        self.model = model
+        self.timeout = timeout
+
+    def reachable(self) -> bool:
+        return shutil.which("codex") is not None
+
+    def generate(self, skill: str, prompt: str) -> str:
+        # An empty throwaway cwd keeps repo instructions out of the prompt; the
+        # read-only sandbox means only the dispatcher's landing ever writes.
+        with tempfile.TemporaryDirectory(prefix="scribe-codex-") as tmp:
+            last = Path(tmp) / "last-message.md"
+            cmd = ["codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check",
+                   "--ephemeral", "--color", "never", "--output-last-message", str(last)]
+            if self.model:
+                cmd += ["--model", self.model]
+            try:
+                proc = subprocess.run(cmd + ["-"], input=prompt, capture_output=True,
+                                      text=True, timeout=self.timeout, cwd=tmp)
+            except FileNotFoundError as e:
+                raise DispatchError("codex CLI not found on PATH") from e
+            except subprocess.TimeoutExpired as e:
+                raise DispatchError(f"codex timed out after {self.timeout}s on {skill}") from e
+            if proc.returncode != 0:
+                raise DispatchError(f"codex failed on {skill}: {proc.stderr.strip()[-500:]}")
+            text = last.read_text(encoding="utf-8").strip() if last.is_file() else ""
+        if not text:
+            raise DispatchError(f"codex returned nothing on {skill}")
+        return text
 
 
 class OpenAIRunner:
@@ -86,6 +121,7 @@ class OpenAIRunner:
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
+            self.last_usage = data.get("usage")
         except Exception as e:
             raise DispatchError(f"openai-compatible endpoint failed on {skill}: {e}") from e
         try:
@@ -118,6 +154,8 @@ def make_runner(name: str, model: str | None = None, base_url: str | None = None
     (#1100) that sets it on those still varies by runner/model alone."""
     if name == "claude":
         return ClaudeRunner(model=model)
+    if name == "codex":
+        return CodexRunner(model=model)
     if name == "openai":
         if not base_url:
             raise DispatchError("openai runner needs --base-url (e.g. http://127.0.0.1:8080)")
@@ -128,4 +166,4 @@ def make_runner(name: str, model: str | None = None, base_url: str | None = None
         if not fake_dir:
             raise DispatchError("fake runner needs --fake-dir")
         return FakeRunner(fake_dir)
-    raise DispatchError(f"unknown runner {name!r} (claude, openai, fake)")
+    raise DispatchError(f"unknown runner {name!r} (claude, codex, openai, fake)")

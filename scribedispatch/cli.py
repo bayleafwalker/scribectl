@@ -20,7 +20,8 @@ from pathlib import Path
 import yaml
 
 from . import DispatchError
-from . import engine, landing, skills
+from . import compare, engine, landing, skills
+from .refactor import paragraphs, refactor
 from .policy import Dispatch, plan as plan_dispatches
 from .runner import make_runner
 from .vaultio import (contract_for, find_note, load_contracts, pack_for_sha,
@@ -209,13 +210,72 @@ class RunnerPool:
         return f"{desc} t={temperature}" if temperature is not None else desc
 
 
+def _refactor(args, runners: "RunnerPool") -> int:
+    project = engine.status(args.project)["project"]
+    if args.paragraph is None:
+        _, body = read_note(find_note(Path(project["root"]), args.draft))
+        lines = body.split("\n")
+        for n, (start, end) in enumerate(paragraphs(body), 1):
+            print(f"{n:>3}  {' '.join(lines[start:end])[:90]}")
+        return 0
+    path = refactor(project, args.draft, args.paragraph, args.constraint,
+                    runners.for_skill("refactor"))
+    print(f"landed {path}")
+    return 0
+
+
+def _compare(args, runners: "RunnerPool") -> int:
+    project = engine.status(args.project)["project"]
+    out = Path(args.out) if args.out else \
+        Path(project["paths"]["roots"]["control"]) / "comparisons" / args.id
+    if args.action == "run":
+        if not (args.card and args.arrangements):
+            raise DispatchError("compare run needs --card and --arrangements")
+        arrangements = compare.load_arrangements(Path(args.arrangements))
+        state = engine.status(args.project)
+        status = next((r["status"] for r in state["rows"] if r["name"] == args.card), None)
+        if status in ("awaiting_scope", "blocked_unresolved_scope"):
+            raise DispatchError(f"{args.card}: {status} — the card is not fillable yet")
+
+        def make(route: dict):
+            return make_runner(route["runner"], model=route.get("model"),
+                               base_url=route.get("base_url"), fake_dir=runners._fake_dir,
+                               temperature=route.get("temperature"))
+
+        labels = compare.run(out, project, args.card,
+                             engine.freeze_pack(args.card, project["name"]),
+                             arrangements, make)
+        print(f"{len(labels)} of {len(arrangements)} candidates readable in {out}: "
+              + (", ".join(labels) or "none"))
+    elif args.action == "record":
+        if args.pick is None or args.minutes is None:
+            raise DispatchError("compare record needs --pick (a label or none) and --minutes")
+        print(f"recorded {compare.record(out, args.pick, args.minutes, args.violation, args.note)}")
+    else:
+        print(compare.reveal(out))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="scribe-dispatch",
                                  description="automatic agentic mode: fire fill + reviews from derived state")
-    ap.add_argument("command", choices=["plan", "run", "watch"])
+    ap.add_argument("command", choices=["plan", "run", "watch", "refactor", "compare"])
+    ap.add_argument("action", nargs="?", choices=["run", "record", "reveal"],
+                    help="compare only")
+    ap.add_argument("--draft", help="refactor: the draft to copy")
+    ap.add_argument("--paragraph", type=int, help="refactor: paragraph number (omit to list)")
+    ap.add_argument("--constraint", action="append", default=[], help="refactor: repeatable")
+    ap.add_argument("--id", default="comparison", help="compare: name under control/comparisons/")
+    ap.add_argument("--out", help="compare: directory instead of control/comparisons/<id>")
+    ap.add_argument("--arrangements", help="compare run: yaml file of arrangements")
+    ap.add_argument("--pick", help="compare record: candidate label, or none")
+    ap.add_argument("--minutes", type=float, help="compare record: your review minutes")
+    ap.add_argument("--violation", action="append", default=[], metavar="LABEL=REASON",
+                    help="compare record: a candidate that breaks canon (repeatable)")
+    ap.add_argument("--note", help="compare record")
     ap.add_argument("-p", "--project")
     ap.add_argument("--card", help="restrict to one card")
-    ap.add_argument("--runner", help="claude | openai | fake (default: config, env, then claude)")
+    ap.add_argument("--runner", help="claude | codex | openai | fake (default: config, env, then claude)")
     ap.add_argument("--model")
     ap.add_argument("--base-url", help="openai runner endpoint, e.g. http://127.0.0.1:8080")
     ap.add_argument("--fake-dir", help="fake runner canned-responses directory")
@@ -238,7 +298,16 @@ def main(argv: list[str] | None = None) -> int:
 
     runners = RunnerPool(args, _config())
 
+    if (args.command == "compare") != (args.action is not None):
+        ap.error("`compare` takes run | record | reveal; other commands take none")
+    if args.command == "refactor" and not args.draft:
+        ap.error("refactor needs --draft")
+
     try:
+        if args.command == "refactor":
+            return _refactor(args, runners)
+        if args.command == "compare":
+            return _compare(args, runners)
         if args.command == "plan":
             state = engine.status(args.project)
             contracts = load_contracts(Path(state["project"]["root"]))
