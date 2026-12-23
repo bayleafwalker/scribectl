@@ -125,8 +125,12 @@ def plan(state: dict, contracts: dict[str, dict],
             # pick runs on. Each review reads only its own draft — no agent
             # judges another agent's draft.
             outstanding = False
+            # A review without a `draft:` field (hand-written) still counts
+            # while there is only one draft it can be about.
+            plain = [d for d in targets if not REFACTOR_TAG.search(d)]
             for draft in targets:
-                present = {r["kind"] for r in row["reviews"] if r["draft"] == draft}
+                about = (draft, "") if plain == [draft] else (draft,)
+                present = {r["kind"] for r in row["reviews"] if r["draft"] in about}
                 for kind in kinds:
                     if kind not in present:
                         outstanding = True

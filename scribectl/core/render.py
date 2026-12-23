@@ -10,12 +10,15 @@ import hashlib
 import re
 from dataclasses import dataclass
 
-from .vault import Vault, Note
+from .vault import Vault, Note, _parse
 
 # The voicer's working notes (.agents/skills/body_fill.md) are not manuscript.
 # Models drift on how they mark them, so any heading level and bold count too.
 _HEADING = re.compile(r"^\s*(#{1,6})\s+(.*)$")
-_BOLD = re.compile(r"^\s*(\*\*|__)(.+?)\1:?\s*$")
+_BOLD = re.compile(r"^\s*(?:[-*+]\s+)?(\*\*|__)(.+?)\1:?\s*$")
+_WORKING_TITLES = {"introduced candidates", "candidates introduced", "uncertainties",
+                   "uncertainty", "uncertainties and choices"}
+_STEMS = ("introduced candidates", "candidates introduced", "uncertaint")
 _COMMENT = re.compile(r"%%.*?%%|<!--.*?-->", re.DOTALL)
 _LINK = re.compile(r"!?\[\[([^\]|]+?)(?:\|([^\]]+))?\]\]")
 
@@ -30,17 +33,31 @@ class BetaPack:
 
 def _title(text: str) -> str:
     """A title without its markers or the numbering the prompt invites."""
-    return re.sub(r"^\d+[.)]\s*", "", text.strip(" \t>#*_:-")).strip(" \t*_:-").lower()
+    text = re.sub(r"^\s*(?:>\s*)*(?:[-*+]\s+)?", "", text).strip(" \t#*_:")
+    return re.sub(r"^\d+[.)]?\s+", "", text).strip(" \t*_:").lower()
 
 
 def _is_working(title: str) -> bool:
-    return _title(title).startswith(("introduced candidates", "uncertainties"))
+    return re.sub(r"\s*\([^)]*\)$", "", _title(title)) in _WORKING_TITLES
+
+
+def _looks_working(line: str) -> bool:
+    """Could this line start the working notes? A heading, a bold lead, a
+    `Title:` label or a line that is only the title. Prose that merely begins
+    with the word is none of these."""
+    bare = _title(line)
+    if not bare.startswith(_STEMS):
+        return False
+    marked = re.match(r"^\s*(?:>\s*)*(?:[-*+]\s+)?(?:#{1,6}\s|\*\*|__)", line)
+    label = re.match(r"[a-z ]{0,40}(?:\([^)]*\)\s*)?(?:\*\*|__)?\s*:", bare)
+    return bool(marked or label) or _is_working(line)
 
 
 def reader_text(body: str) -> str:
     """A draft as a reader should see it: working sections and comments removed,
-    wikilinks flattened to their display text. Refuses rather than guesses when
-    a comment is left open or a working title survives."""
+    wikilinks flattened to their display text. It never guesses: a comment left
+    open, a line that may be a working title, or a later section after the
+    notes (which might be either) is refused."""
     text = _COMMENT.sub("", body)
     if "%%" in text or "<!--" in text:
         raise ValueError("a comment is opened and never closed")
@@ -48,21 +65,17 @@ def reader_text(body: str) -> str:
     skip_level = 0      # heading level of the working section being skipped
     for line in text.splitlines():
         heading, bold = _HEADING.match(line), _BOLD.match(line)
-        if heading or bold:
+        title = heading.group(2) if heading else bold.group(2) if bold else None
+        if title is not None and _is_working(title):
             level = len(heading.group(1)) if heading else 2
-            if _is_working(heading.group(2) if heading else bold.group(2)):
-                skip_level = min(skip_level or level, level)
-            elif heading and level <= skip_level:
-                skip_level = 0
+            skip_level = min(skip_level or level, level)
+        elif skip_level:
+            if heading and len(heading.group(1)) <= skip_level:
+                raise ValueError(f"a section follows the working notes: {line.strip()!r}")
+        elif _looks_working(line):
+            raise ValueError(f"working notes would ship: {line.strip()!r}")
         if not skip_level:
             out.append(line)
-    for line in out:
-        # Unmarked lines: only one that reads as a title, so prose may still
-        # begin with the word.
-        bare = _title(line)
-        if bare.startswith("introduced candidates") or \
-                re.fullmatch(r"uncertainties(\s*\(.*\))?", bare):
-            raise ValueError(f"working notes would ship: {line.strip()!r}")
     text = "\n".join(out)
     text = re.sub(r"!\[\[[^\]]*\]\]", "", text)
     text = _LINK.sub(lambda m: m.group(2) or m.group(1).split("#")[0], text)
@@ -102,6 +115,16 @@ def build_beta_pack(vault: Vault, ts, title: str, front: str = "",
     ambiguous: list[str] = []
     used: set[str] = set()
     chunks: list[str] = []
+    # The vault keys notes by stem, so one of two same-named files silently
+    # hides the other; a draft in that position is a choice between drafts.
+    stems: dict[str, list] = {}
+    for p in sorted(vault.root.rglob("*.md")):
+        stems.setdefault(p.stem, []).append(p)
+    clashes = [paths for paths in stems.values()
+               if len(paths) > 1 and any(_parse(p).type == "draft" for p in paths)]
+    if clashes:
+        raise ValueError("two files share a draft's name, rename one:\n  " + "\n  ".join(
+            ", ".join(str(p.relative_to(vault.root)) for p in paths) for paths in clashes))
     for card in sorted(vault.by_type(ts.card_type), key=lambda c: _order(c, ts.position_fields)):
         # The draft's own `card:` field only: a prose link to another card
         # must not make this draft that card's chapter.

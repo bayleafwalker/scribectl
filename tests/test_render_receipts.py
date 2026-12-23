@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from scribedispatch.policy import plan
 from scribectl import cli
 from scribectl.core.vault import Vault
 
@@ -175,10 +176,37 @@ def test_beta_drops_working_notes_however_marked(project, capsys, heading):
     assert "Prose Mara Vey" in text
 
 
-@pytest.mark.parametrize("body", ["Prose. %% open", "Prose.\n\nIntroduced candidates:\n- x"])
+@pytest.mark.parametrize("body", [
+    "Prose. %% open", "Prose.\n\nIntroduced candidates:\n- x",
+    "Prose.\n\n**Uncertainties:** SECRET", "Prose.\n\nUncertainties: SECRET",
+    "Prose.\n\n- **Uncertainties:** SECRET", "Prose.\n\nUncertainty (minor): SECRET",
+    "Prose.\n\n## Uncertainties of the Crown\n\nMore prose.",
+    "Prose.\n\n**Uncertainties plagued her.**\n\nMore prose.",
+    "Prose.\n\n## Uncertainties\n- a\n\n## Notes on choices\nSECRET",
+])
 def test_beta_refuses_what_it_cannot_clean(project, capsys, body):
     draft(project, "Invented", body)
     assert run(capsys, "beta")[0] != 0
+    assert not (project / "control" / "renders").exists()
+
+
+@pytest.mark.parametrize("heading", ["## 3 Uncertainties", "## Uncertainty",
+                                     "## Candidates introduced", "- **Uncertainties**"])
+def test_beta_drops_more_marks(project, capsys, heading):
+    draft(project, "Invented", f"Uncertainties plagued her for days.\n\n{heading}\n\nSECRET")
+    assert run(capsys, "beta")[0] == 0
+    text = next((project / "control" / "renders").glob("*.md")).read_text(encoding="utf-8")
+    assert "SECRET" not in text and "plagued her" in text
+
+
+def test_beta_refuses_two_drafts_with_one_name(project, capsys):
+    draft(project, "Invented", "One version.")
+    first = next(project.rglob("Invented.md"))
+    other = first.parent / "old" / first.name
+    other.parent.mkdir()
+    other.write_text(first.read_text(encoding="utf-8").replace("One", "Another"), encoding="utf-8")
+    code, *_ = run(capsys, "beta")
+    assert code != 0 and not (project / "control" / "renders").exists()
 
 
 def test_beta_ignores_prose_links_and_keeps_human_edits(project, capsys):
@@ -217,3 +245,14 @@ def test_export_rebuilds_the_project(project, capsys, tmp_path):
     original = {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()}
     assert {p.relative_to(rebuilt): p.read_bytes()
             for p in rebuilt.rglob("*") if p.is_file()} == original
+
+
+def test_draftless_review_counts_only_for_a_single_draft():
+    def kinds_wanted(drafts):
+        row = {"type": "scene_card", "name": "C", "status": "has_draft", "drafts": drafts,
+               "reviews": [{"name": "r", "kind": "canon", "draft": "", "verdict": ""}]}
+        state = {"project": {"root": "/invented", "card_type": "scene_card"}, "rows": [row]}
+        return [(d.draft, d.kind) for d in plan(state, {})[0]]
+
+    assert kinds_wanted(["D"]) == [("D", "voice")]
+    assert ("D (v1)", "canon") in kinds_wanted(["D (v1)", "D (v2)"])
