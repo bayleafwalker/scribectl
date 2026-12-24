@@ -7,6 +7,7 @@ between drafts — a card with several needs the writer to name one.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -26,6 +27,20 @@ _MARKED = re.compile(r"^(?:#|\*\*|__|[-*+•>|<]|\d+[.)])")
 _ANY: frozenset[str] = frozenset({"\0any"})   # sections unchecked
 _COMMENT = re.compile(r"%%.*?%%|<!--.*?-->", re.DOTALL)
 _LINK = re.compile(r"!?\[\[([^\]|]+?)(?:\|([^\]]+))?\]\]")
+
+
+class Refused(ValueError):
+    """Lines the writer has to allow or move."""
+
+    def __init__(self, lines: list[str]):
+        self.lines = lines
+        super().__init__("lines that may not be prose:\n" + _allow_block(lines))
+
+
+def _allow_block(lines: list[str]) -> str:
+    """Frontmatter the writer can paste as it stands (JSON strings are YAML)."""
+    return "beta_headings:\n" + "".join(
+        f"  - {json.dumps(x, ensure_ascii=False)}\n" for x in dict.fromkeys(lines))
 
 
 @dataclass
@@ -138,10 +153,7 @@ def _split_notes(text: str, expected: bool, as_is: bool = False,
         if not as_is and _may_be_notes(line):
             raise ValueError(f"may be working notes, so neither shipped nor dropped: {line.strip()!r}")
     if refused:
-        raise ValueError("unknown sections or lines that may not be prose: "
-                         + "; ".join(repr(x) for x in refused)
-                         + ". Move them out, leave a blank line above a scene break, or list them "
-                           "under `beta_headings:` in the draft's frontmatter to ship them")
+        raise Refused(refused)
     if notes_at is None:
         if expected and not as_is:
             raise ValueError("a filled draft with neither working-notes heading; if it has "
@@ -235,6 +247,7 @@ def build_beta_pack(vault: Vault, ts, title: str, front: str = "",
     ambiguous: list[str] = []
     used: set[str] = set()
     chunks: list[str] = []
+    refused: dict[str, list[str]] = {}
     removed: dict[str, int] = {}
     # The vault keys notes by stem, so one of two same-named files silently
     # hides the other; a draft in that position is a choice between drafts.
@@ -272,6 +285,9 @@ def build_beta_pack(vault: Vault, ts, title: str, front: str = "",
                                and meta["working_notes"].lower() == "none",
                                allowed=_allowed(meta.get("beta_headings")))
             removed[draft] = count[0]
+        except Refused as e:      # gather them all: one run, one round of edits
+            refused[draft] = e.lines
+            continue
         except ValueError as e:
             raise ValueError(f"draft {draft!r}: {e}") from e
         if not text:
@@ -281,6 +297,12 @@ def build_beta_pack(vault: Vault, ts, title: str, front: str = "",
     if ambiguous:
         raise ValueError("more than one draft, name the one to ship with --pick:\n  "
                          + "\n  ".join(ambiguous))
+    if refused:
+        raise ValueError(
+            "lines that may not be prose. Nothing was written. For each draft, move them out "
+            "(or leave a blank line above a scene break), or, to ship them, paste this into "
+            "its frontmatter:\n" + "".join(
+                f"\ndraft {name!r}:\n{_allow_block(lines)}" for name, lines in refused.items()))
     unknown = sorted(set(picks) - used)
     if unknown:
         raise ValueError("--pick names no card's draft: " + ", ".join(unknown))

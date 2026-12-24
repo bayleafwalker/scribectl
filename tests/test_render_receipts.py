@@ -320,6 +320,16 @@ def test_beta_names_an_entry_that_needs_quotes(project, capsys):
     assert code != 0 and "quotes" in err
 
 
+def test_beta_prints_frontmatter_that_allows_every_refused_line(project, capsys):
+    body = 'Prose.\n\n## The Ford\n\nMore.\n\n## Nightfall: the "camp"\n\nEnd.'
+    path = draft(project, "Invented", body)
+    code, _, err = run(capsys, "beta")
+    assert code != 0 and "Invented" in err
+    block = err[err.index("beta_headings:"):].rstrip() + "\n"
+    path.write_text(path.read_text(encoding="utf-8").replace("---\n", "---\n" + block, 1), encoding="utf-8")
+    assert run(capsys, "beta")[0] == 0
+
+
 def test_beta_ships_the_sections_the_writer_allows(project, capsys):
     path = draft(project, "Invented", "# One\n\nProse.\n\n## The Ford\n\nMore." + NOTES)
     assert run(capsys, "beta")[0] != 0

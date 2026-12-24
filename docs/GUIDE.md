@@ -355,7 +355,8 @@ code, bold lead-in, label such as `Note:` or `TODO`, or a short line that does n
 like a sentence stops the render and is named; list the ones you do mean to
 ship under `beta_headings:` in that draft's frontmatter. A private remark
 written as an ordinary sentence cannot be told from prose and will ship. Front
-matter is your own text and is not checked. A card with several drafts stops the render until you
+matter is your own text and is not checked. The refusal prints the frontmatter lines to
+paste for every draft at once. A card with several drafts stops the render until you
 name one with `--pick "<draft name>"`. This is a render, not a copy to edit:
 regenerating replaces it and nothing reads it back. It does not need Longform.
 
