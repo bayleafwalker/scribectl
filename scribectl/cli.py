@@ -228,6 +228,8 @@ def cmd_beta(args) -> int:
     for card, draft in pack.included:
         note = pack.removed.get(draft)
         print(f"  {card}: {draft}" + (f"  ({note} working-note lines left out)" if note else ""))
+    if pack.removed.get("Front Matter"):
+        print(f"  Front Matter: {pack.removed['Front Matter']} working-note lines left out")
     if pack.omitted:
         print("  no draft yet, left out: " + ", ".join(pack.omitted))
     return 0

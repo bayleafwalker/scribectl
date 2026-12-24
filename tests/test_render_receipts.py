@@ -170,7 +170,8 @@ def test_effort_appends_only(project, capsys):
                                      "## Introduced \u00a0candidates", "__Uncertainties__:",
                                      "**Uncertainties (3)**", "## 2. Introduced candidates"])
 def test_beta_drops_working_notes_however_marked(project, capsys, heading):
-    draft(project, "Invented", f"Prose [[Mara Vey#Arc]] ![[map.png]].\n\n{heading}\n\n- a guild")
+    draft(project, "Invented", f"Prose [[Mara Vey#Arc]] ![[map.png]].\n\n{heading}\n\n- a guild\n\n"
+          "## Introduced candidates\n- none\n\n## Uncertainties\n- none")
     assert run(capsys, "beta")[0] == 0
     text = next((project / "control" / "renders").glob("*.md")).read_text(encoding="utf-8")
     assert "guild" not in text and "Arc" not in text and "map" not in text
@@ -203,7 +204,7 @@ def test_beta_refuses_what_it_cannot_clean(project, capsys, body):
 
 @pytest.mark.parametrize("heading", ["## 3 Uncertainties", "## Introduced candidates ##"])
 def test_beta_drops_more_marks(project, capsys, heading):
-    draft(project, "Invented", f"Uncertainties plagued her for days.\n\n{heading}\n\n- SECRET")
+    draft(project, "Invented", f"Uncertainties plagued her for days.\n\n{heading}\n\n- SECRET\n\n## Introduced candidates\n- x\n\n## Uncertainties\n- y")
     assert run(capsys, "beta")[0] == 0
     text = next((project / "control" / "renders").glob("*.md")).read_text(encoding="utf-8")
     assert "SECRET" not in text and "plagued her" in text
@@ -218,6 +219,30 @@ def test_beta_keeps_prose_that_only_mentions_the_words(project, capsys, prose):
     assert code == 0 and "working-note lines left out" in out
     text = next((project / "control" / "renders").glob("*.md")).read_text(encoding="utf-8")
     assert prose in text and "She left." in text and "guild" not in text and "hall" not in text
+
+
+@pytest.mark.parametrize("body", [
+    "Prose.\n\n## Introduced names\n- SECRET\n\n## Uncertainties\n- none",
+    "Prose.\n\n## Notes\n- SECRET\n\n## Uncertainties\n- none",
+    "Prose.\n\nUncertainties.\n\n- SECRET",
+])
+def test_beta_refuses_a_drifted_second_section(project, capsys, body):
+    draft(project, "Invented", body)
+    assert run(capsys, "beta")[0] != 0
+    assert not (project / "control" / "renders").exists()
+
+
+def test_beta_wants_notes_on_a_filled_draft_unless_the_writer_says_none(project, capsys):
+    path = draft(project, "Invented", "The candidate waited.\n\n## Working notes\n- x")
+    path.write_text(path.read_text(encoding="utf-8").replace("---\n", "---\nagent: body_fill\n", 1),
+                    encoding="utf-8")
+    assert run(capsys, "beta")[0] != 0
+    draft(project, "Invented", "The candidate waited")
+    assert run(capsys, "beta")[0] != 0
+    path.write_text(path.read_text(encoding="utf-8").replace("---\n", "---\nworking_notes: none\n", 1),
+                    encoding="utf-8")
+    assert run(capsys, "beta")[0] == 0
+    assert "The candidate waited" in next((project / "control" / "renders").glob("*.md")).read_text(encoding="utf-8")
 
 
 def test_effort_never_joins_a_hand_written_line(project, capsys):

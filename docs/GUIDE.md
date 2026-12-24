@@ -346,7 +346,10 @@ wikilink brackets are removed. So are the working notes at the end of a draft,
 when they are exactly `## Introduced candidates` / `## Uncertainties` followed
 by bullets; the command says how many lines it left out of each draft. Anything
 else that might be notes (another spelling, a short line naming them, prose
-after them) stops the render and names the line: edit the draft. A card with several drafts stops the render until you
+after them, only one of the two headings, a filled draft with neither) stops
+the render and names the line: edit the draft, or, if it carries no notes at
+all and the words are your prose, add `working_notes: none` to its frontmatter
+to ship it whole. A card with several drafts stops the render until you
 name one with `--pick "<draft name>"`. This is a render, not a copy to edit:
 regenerating replaces it and nothing reads it back. It does not need Longform.
 

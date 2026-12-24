@@ -59,6 +59,8 @@ def _may_be_notes(line: str) -> bool:
     low = plain.lower()
     if not _SUSPECT.search(low):
         return False
+    if low.strip(" .,;:!?") in _WORKING_TITLES | {"uncertainty"}:
+        return True
     if _MARKED.match(plain):
         return True
     if re.match(r"(?:[a-z]+ ){0,3}[a-z]*(?:uncertaint|candidate)[a-z]*(?: [a-z]+){0,2} ?(?:\([^)]*\) ?)?[:—–-]", low):
@@ -66,7 +68,7 @@ def _may_be_notes(line: str) -> bool:
     return len(low.split()) <= 8 and not re.search(r"[.!?]['\"”’]?$", low)
 
 
-def _split_notes(text: str) -> tuple[str, int]:
+def _split_notes(text: str, expected: bool) -> tuple[str, int]:
     """(manuscript, number of note lines removed)."""
     lines = text.splitlines()
     for start, line in enumerate(lines):
@@ -75,7 +77,15 @@ def _split_notes(text: str) -> tuple[str, int]:
         if _may_be_notes(line):
             raise ValueError(f"may be working notes, so neither shipped nor dropped: {line.strip()!r}")
     else:
+        if expected:
+            raise ValueError("a filled draft with neither working-notes heading; if it has "
+                             "no notes, say `working_notes: none` in its frontmatter")
         return text, 0
+    found = {title for title in _WORKING_TITLES
+             for x in lines[start:] if _is_working(x) and title in _plain(x).lower()}
+    if found != _WORKING_TITLES:
+        raise ValueError("only one of the two working-notes headings is there, so the other "
+                         "section may be under another name: " + repr(lines[start].strip()))
     item = False
     for line in lines[start + 1:]:
         stripped = line.strip()
@@ -91,15 +101,18 @@ def _split_notes(text: str) -> tuple[str, int]:
     return "\n".join(lines[:start]), sum(1 for x in lines[start:] if x.strip())
 
 
-def reader_text(body: str, removed: list[int] | None = None) -> str:
+def reader_text(body: str, removed: list[int] | None = None,
+                expected: bool = False, as_is: bool = False) -> str:
     """A draft as a reader should see it: the trailing working notes and
     comments removed, wikilinks flattened to their display text. A comment left
     open or anything that may or may not be notes is refused. `removed` gets
-    the count of note lines taken out."""
+    the count of note lines taken out. `expected`: the dispatcher filled this
+    draft, so it should carry notes. `as_is`: the writer says it carries none,
+    and nothing is looked for."""
     text = _COMMENT.sub("", body)
     if "%%" in text or "<!--" in text:
         raise ValueError("a comment is opened and never closed")
-    text, count = _split_notes(text)
+    text, count = (text, 0) if as_is else _split_notes(text, expected)
     if removed is not None:
         removed.append(count)
     text = re.sub(r"!\[\[[^\]]*\]\]", "", text)
@@ -167,7 +180,10 @@ def build_beta_pack(vault: Vault, ts, title: str, front: str = "",
         used.add(draft)
         try:
             count: list[int] = []
-            text = reader_text(vault.notes[draft].body, count)
+            meta = vault.notes[draft].meta
+            text = reader_text(vault.notes[draft].body, count,
+                               expected=meta.get("agent") == "body_fill",
+                               as_is=str(meta.get("working_notes", "")).lower() == "none")
             removed[draft] = count[0]
         except ValueError as e:
             raise ValueError(f"draft {draft!r}: {e}") from e
@@ -185,7 +201,9 @@ def build_beta_pack(vault: Vault, ts, title: str, front: str = "",
         raise ValueError("no drafts to render")
     parts = [f"# {title}"]
     if front.strip():
-        parts.append(reader_text(front))
+        count = []
+        parts.append(reader_text(front, count))
+        removed["Front Matter"] = count[0]
     parts.append("\n\n* * *\n\n".join(chunks))
     body = "\n\n".join(parts) + "\n"
     sha = _stamp(body)
