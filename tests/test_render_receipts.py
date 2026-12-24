@@ -237,12 +237,12 @@ def test_beta_wants_notes_on_a_filled_draft_unless_the_writer_says_none(project,
     path.write_text(path.read_text(encoding="utf-8").replace("---\n", "---\nagent: body_fill\n", 1),
                     encoding="utf-8")
     assert run(capsys, "beta")[0] != 0
-    draft(project, "Invented", "The candidate waited")
+    draft(project, "Invented", "# The Last Candidate\n\nShe waited.")
     assert run(capsys, "beta")[0] != 0
     path.write_text(path.read_text(encoding="utf-8").replace("---\n", "---\nworking_notes: none\n", 1),
                     encoding="utf-8")
     assert run(capsys, "beta")[0] == 0
-    assert "The candidate waited" in next((project / "control" / "renders").glob("*.md")).read_text(encoding="utf-8")
+    assert "The Last Candidate" in next((project / "control" / "renders").glob("*.md")).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("front,body", [
@@ -260,6 +260,95 @@ def test_beta_never_takes_a_blank_or_contradicted_consent(project, capsys, front
     text = renders[0].read_text(encoding="utf-8") if renders else ""
     assert "SECRET" not in text
     assert code != 0 or front.startswith("working_notes:") and front != "working_notes: none"
+
+
+NOTES = "\n\n## Introduced candidates\n- none\n\n## Uncertainties\n- none"
+
+
+@pytest.mark.parametrize("section", [
+    "## Notes\n- SECRET", "## Private\nSECRET", "**Reminders**\n\nSECRET", "> [!note] mine\n> SECRET",
+    "Todo\n----\nSECRET", "Todo\n===\nSECRET", "TODO:\n- SECRET", "<h3>Plot</h3>\nSECRET",
+    "# Second title\nSECRET",
+    "**Notes:** SECRET", "**Notes** - SECRET", "**Notes** (private)", "***Notes***", "*Notes*",
+    "==Notes==", "Notes:\n\nSECRET.", "Notes\n- SECRET", "Things I still want to check before the end:\n- SECRET",
+    "> ## Notes\nSECRET", "> **Notes**\nSECRET", "- **Notes**", "> > [!note]\n> > SECRET",
+    "- [ ] SECRET", "<details><summary>x</summary>SECRET</details>", "<b>Notes</b>", "[^1]: SECRET",
+    "```\nSECRET\n```", "| SECRET |", "#Notes\nSECRET", "Todo\n-\nSECRET", "Note: the SECRET is out.",
+    "Working notes: the SECRET is out.", "Editor's note: SECRET stays.", "Continuity: SECRET stays.",
+    "(Note: SECRET stays.)", "TODO check the SECRET", "Note to self - SECRET stays.", "POV: SECRET.",
+    "Open question: who has the SECRET?", "*Continuity:* the SECRET holds.", "(TODO check the SECRET.)",
+    "Notes for the next draft of this chapter: SECRET.", "→ the SECRET holds.", "☐ the SECRET holds.",
+    "TK the SECRET goes here.", "NOTES.\n\nThe SECRET holds.",
+    'Cut lines:\n"The SECRET."', 'Alternate ending:\n"The SECRET."', "Continuity:\n– The SECRET holds.",
+    "Questions:\n— Does the SECRET hold?",
+    'Added: "The SECRET."', 'Repeated phrases: "the SECRET"', 'Beta reader asked: "SECRET?"',
+    "Added:\n— The SECRET holds.", 'Lines added:\n"The SECRET."', "Questions asked:\n— SECRET?",
+    "I added:\n— The SECRET.", 'I added: "The SECRET."', 'I added two lines here:\n"The SECRET."', "We added:\n– The SECRET.",
+    'I repeated: "the SECRET"', 'You asked: "SECRET?"',
+])
+@pytest.mark.parametrize("tail,front", [(NOTES, ""), ("", ""), ("", "working_notes: none")])
+def test_beta_stops_at_an_unknown_section_and_names_it(project, capsys, section, tail, front):
+    path = draft(project, "Invented", f"# One\n\nProse.\n\n{section}{tail}")
+    if front:
+        path.write_text(path.read_text(encoding="utf-8").replace("---\n", f"---\n{front}\n", 1),
+                        encoding="utf-8")
+    code, _, err = run(capsys, "beta")
+    assert code != 0 and "may not be prose" in err.replace("\n", " ") or "working notes" in err
+    assert not (project / "control" / "renders").exists()
+
+
+def test_beta_ships_ordinary_prose(project, capsys):
+    prose = ("# One\n\n\"Yes,\" she said.\n\n— Never, he said, and the lamp went out—\n\n"
+             "*She was gone.*\n\nOne thing was certain: the tide would not wait.\n\n"
+             "Then she said:\n\"Wait.\"\n\nHe said: \"Go.\"\n\nShe whispered: “Run.”\n\nPrivate Harlan — the tall one — spoke first.\n\n"
+             "Remember the summer we had — the long one.\n\nIdeas came to him slowly: none were good.\n\n"
+             "[[Mara Vey|Mara]] waited.\n\n* * *\n\nShe **never** came back.\n\n---\n\nThe end.")
+    draft(project, "Invented", prose + NOTES)
+    code, _, err = run(capsys, "beta")
+    assert code == 0, err
+
+
+@pytest.mark.parametrize("entry,line", [("1984", "## 1984"), ("[1]", "## 1"), ("['CLOSED']", "**CLOSED**")])
+def test_beta_headings_accepts_numbers_and_marked_lines(project, capsys, entry, line):
+    path = draft(project, "Invented", f"Prose.\n\n{line}\n\nMore." + NOTES)
+    path.write_text(path.read_text(encoding="utf-8").replace("---\n", f"---\nbeta_headings: {entry}\n", 1),
+                    encoding="utf-8")
+    assert run(capsys, "beta")[0] == 0
+
+
+def test_beta_names_an_entry_that_needs_quotes(project, capsys):
+    path = draft(project, "Invented", "Prose.\n\nHe knew: the tide had turned." + NOTES)
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "---\n", "---\nbeta_headings:\n  - He knew: the tide had turned.\n", 1), encoding="utf-8")
+    code, _, err = run(capsys, "beta")
+    assert code != 0 and "quotes" in err
+
+
+def test_beta_prints_frontmatter_that_allows_every_refused_line(project, capsys):
+    body = 'Prose.\n\n## The Ford\n\nMore.\n\n## Nightfall: the "camp"\n\nEnd.'
+    path = draft(project, "Invented", body)
+    code, _, err = run(capsys, "beta")
+    assert code != 0 and "Invented" in err
+    block = err[err.index("beta_headings:"):].rstrip() + "\n"
+    path.write_text(path.read_text(encoding="utf-8").replace("---\n", "---\n" + block, 1), encoding="utf-8")
+    assert run(capsys, "beta")[0] == 0
+
+
+@pytest.mark.parametrize("marker", ["#", "##", "--"])
+def test_beta_allows_a_line_that_is_only_markers(project, capsys, marker):
+    path = draft(project, "Invented", f"Prose.\n\n{marker}\n\nMore." + NOTES)
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "---\n", f"---\nbeta_headings: ['{marker}']\n", 1), encoding="utf-8")
+    assert run(capsys, "beta")[0] == 0
+
+
+def test_beta_ships_the_sections_the_writer_allows(project, capsys):
+    path = draft(project, "Invented", "# One\n\nProse.\n\n## The Ford\n\nMore." + NOTES)
+    assert run(capsys, "beta")[0] != 0
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "---\n", "---\nbeta_headings: [The Ford]\n", 1), encoding="utf-8")
+    assert run(capsys, "beta")[0] == 0
+    assert "## The Ford" in next((project / "control" / "renders").glob("*.md")).read_text(encoding="utf-8")
 
 
 def test_effort_never_joins_a_hand_written_line(project, capsys):

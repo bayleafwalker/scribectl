@@ -349,7 +349,17 @@ else that might be notes (another spelling, a short line naming them, prose
 after them, only one of the two headings, a filled draft with neither) stops
 the render and names the line: edit the draft, or, if it carries no notes at
 all and the words are your prose, add `working_notes: none` to its frontmatter
-to ship it whole. A card with several drafts stops the render until you
+to ship it whole. Before the notes, only prose and scene breaks ship unasked,
+plus a `# Title` on the first line. A heading, list, quote, callout, table,
+code, bold lead-in, label such as `Note:` or `TODO`, or a short line that does not end
+like a sentence stops the render and is named (a colon lead-in to quoted speech
+passes only after he, she, they, I or we and a verb of speaking, as in
+`Then she said:`); list the ones you do mean to
+ship under `beta_headings:` in that draft's frontmatter. A private remark
+written as an ordinary sentence cannot be told from prose and will ship. Front
+matter is your own text and is not checked. The refusal prints the frontmatter lines to
+paste for every draft at once; if a draft already has `beta_headings`, add the
+new entries to that list. A card with several drafts stops the render until you
 name one with `--pick "<draft name>"`. This is a render, not a copy to edit:
 regenerating replaces it and nothing reads it back. It does not need Longform.
 
