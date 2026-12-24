@@ -245,6 +245,23 @@ def test_beta_wants_notes_on_a_filled_draft_unless_the_writer_says_none(project,
     assert "The candidate waited" in next((project / "control" / "renders").glob("*.md")).read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("front,body", [
+    ("working_notes:", "Prose.\n\n## Introduced candidates\n- SECRET\n\n## Uncertainties\n- none"),
+    ("working_notes: null", "Prose.\n\n## Introduced candidates\n- SECRET\n\n## Uncertainties\n- none"),
+    ("working_notes: none", "Prose.\n\n## Introduced candidates\n- SECRET\n\n## Uncertainties\n- none"),
+    ("agent: refactor\npack_sha: abc123", "Prose.\n\n## Introduced names\n- SECRET\n\n## Open questions\n- x"),
+])
+def test_beta_never_takes_a_blank_or_contradicted_consent(project, capsys, front, body):
+    path = draft(project, "Invented", body)
+    path.write_text(path.read_text(encoding="utf-8").replace("---\n", f"---\n{front}\n", 1),
+                    encoding="utf-8")
+    code = run(capsys, "beta")[0]
+    renders = list((project / "control" / "renders").glob("*.md"))
+    text = renders[0].read_text(encoding="utf-8") if renders else ""
+    assert "SECRET" not in text
+    assert code != 0 or front.startswith("working_notes:") and front != "working_notes: none"
+
+
 def test_effort_never_joins_a_hand_written_line(project, capsys):
     args = ("effort", CARD, "--minutes", "1", "--outcome", "kept")
     assert run(capsys, *args)[0] == 0

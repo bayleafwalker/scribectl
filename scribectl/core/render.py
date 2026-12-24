@@ -112,6 +112,8 @@ def reader_text(body: str, removed: list[int] | None = None,
     text = _COMMENT.sub("", body)
     if "%%" in text or "<!--" in text:
         raise ValueError("a comment is opened and never closed")
+    if as_is and any(_is_working(x) for x in text.splitlines()):
+        raise ValueError("`working_notes: none`, but a working-notes heading is there")
     text, count = (text, 0) if as_is else _split_notes(text, expected)
     if removed is not None:
         removed.append(count)
@@ -182,8 +184,12 @@ def build_beta_pack(vault: Vault, ts, title: str, front: str = "",
             count: list[int] = []
             meta = vault.notes[draft].meta
             text = reader_text(vault.notes[draft].body, count,
-                               expected=meta.get("agent") == "body_fill",
-                               as_is=str(meta.get("working_notes", "")).lower() == "none")
+                               # A refactor copy of a filled draft keeps its notes.
+                               expected=meta.get("agent") == "body_fill" or (
+                                   meta.get("agent") == "refactor" and bool(meta.get("pack_sha"))),
+                               # Only the word: a blank value is None, not consent.
+                               as_is=isinstance(meta.get("working_notes"), str)
+                               and meta["working_notes"].lower() == "none")
             removed[draft] = count[0]
         except ValueError as e:
             raise ValueError(f"draft {draft!r}: {e}") from e
