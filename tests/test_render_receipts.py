@@ -262,6 +262,34 @@ def test_beta_never_takes_a_blank_or_contradicted_consent(project, capsys, front
     assert code != 0 or front.startswith("working_notes:") and front != "working_notes: none"
 
 
+NOTES = "\n\n## Introduced candidates\n- none\n\n## Uncertainties\n- none"
+
+
+@pytest.mark.parametrize("section", [
+    "## Notes\n- SECRET", "## Private\nSECRET", "**Reminders**\n\nSECRET", "> [!note] mine\n> SECRET",
+    "Todo\n----\nSECRET", "Todo\n===\nSECRET", "TODO:\n- SECRET", "<h3>Plot</h3>\nSECRET",
+    "# Second title\nSECRET",
+])
+@pytest.mark.parametrize("tail,front", [(NOTES, ""), ("", ""), ("", "working_notes: none")])
+def test_beta_stops_at_an_unknown_section_and_names_it(project, capsys, section, tail, front):
+    path = draft(project, "Invented", f"# One\n\nProse.\n\n{section}{tail}")
+    if front:
+        path.write_text(path.read_text(encoding="utf-8").replace("---\n", f"---\n{front}\n", 1),
+                        encoding="utf-8")
+    code, _, err = run(capsys, "beta")
+    assert code != 0 and "unknown section" in err
+    assert not (project / "control" / "renders").exists()
+
+
+def test_beta_ships_the_sections_the_writer_allows(project, capsys):
+    path = draft(project, "Invented", "# One\n\nProse.\n\n## The Ford\n\nMore." + NOTES)
+    assert run(capsys, "beta")[0] != 0
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "---\n", "---\nbeta_headings: [The Ford]\n", 1), encoding="utf-8")
+    assert run(capsys, "beta")[0] == 0
+    assert "## The Ford" in next((project / "control" / "renders").glob("*.md")).read_text(encoding="utf-8")
+
+
 def test_effort_never_joins_a_hand_written_line(project, capsys):
     args = ("effort", CARD, "--minutes", "1", "--outcome", "kept")
     assert run(capsys, *args)[0] == 0

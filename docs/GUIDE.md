@@ -349,7 +349,11 @@ else that might be notes (another spelling, a short line naming them, prose
 after them, only one of the two headings, a filled draft with neither) stops
 the render and names the line: edit the draft, or, if it carries no notes at
 all and the words are your prose, add `working_notes: none` to its frontmatter
-to ship it whole. A card with several drafts stops the render until you
+to ship it whole. Apart from a `# Title` on its first line, any section in a
+draft (a heading, a bold line, a callout, a label over a list) stops the render
+and is named, because it may hold private notes; list the titles you do mean to
+ship under `beta_headings:` in that draft's frontmatter. Front matter is your
+own text and its sections are not checked. A card with several drafts stops the render until you
 name one with `--pick "<draft name>"`. This is a render, not a copy to edit:
 regenerating replaces it and nothing reads it back. It does not need Longform.
 

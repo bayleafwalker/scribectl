@@ -23,6 +23,7 @@ _NOTE_ITEM = re.compile(r"^(?:[-*+•]|\d+[.)]) +\S")
 _THEMATIC = re.compile(r"^(?:[-*_] *){3,}$")
 _SUSPECT = re.compile(r"uncertaint|candidate")
 _MARKED = re.compile(r"^(?:#|\*\*|__|[-*+•>|<]|\d+[.)])")
+_ANY: frozenset[str] = frozenset({"\0any"})   # sections unchecked
 _COMMENT = re.compile(r"%%.*?%%|<!--.*?-->", re.DOTALL)
 _LINK = re.compile(r"!?\[\[([^\]|]+?)(?:\|([^\]]+))?\]\]")
 
@@ -68,16 +69,49 @@ def _may_be_notes(line: str) -> bool:
     return len(low.split()) <= 8 and not re.search(r"[.!?]['\"”’]?$", low)
 
 
-def _split_notes(text: str, expected: bool) -> tuple[str, int]:
-    """(manuscript, number of note lines removed)."""
+def _section_title(lines: list[str], i: int) -> str | None:
+    """The title, if line `i` opens a section: a heading, a setext or HTML
+    heading, a callout, a bold line, or a label over a list."""
+    plain = _plain(lines[i])
+    m = (re.match(r"#{1,6}(?: +(.*?))?(?: +#+)?$", plain)
+         or re.match(r"<h[1-6]\b[^>]*>(.*?)(?:</h[1-6]>)?$", plain, re.IGNORECASE)
+         or re.match(r"> *\[![^\]]*\][+-]? *(.*)$", plain)
+         or re.match(r"(?:\*\*|__)([^*_]+)(?:\*\*|__):?$", plain))
+    if m:
+        return (m.group(1) or "").strip(" *_:")
+    if not plain or _THEMATIC.match(plain) or _NOTE_ITEM.match(plain):
+        return None
+    under = lines[i + 1].strip() if i + 1 < len(lines) else ""
+    if re.match(r"(?:=+|-{2,})$", under):
+        return plain
+    if plain.endswith(":") and len(plain.split()) <= 6:
+        after = next((x.strip() for x in lines[i + 1:] if x.strip()), "")
+        if _NOTE_ITEM.match(after):
+            return plain.strip(" *_:")
+    return None
+
+
+def _split_notes(text: str, expected: bool, as_is: bool = False,
+                 allowed: frozenset[str] = frozenset()) -> tuple[str, int]:
+    """(manuscript, number of note lines removed). Before the notes the only
+    section a draft may have unasked is its own `# Title`: any other may hold
+    private notes under a name nobody anticipated."""
     lines = text.splitlines()
+    first = next((i for i, x in enumerate(lines) if x.strip()), None)
     for start, line in enumerate(lines):
-        if _is_working(line):
+        if not as_is and _is_working(line):
             break
-        if _may_be_notes(line):
+        title = _section_title(lines, start)
+        if title is not None:
+            if allowed is not _ANY and title.casefold() in allowed:
+                continue
+            if allowed is not _ANY and not (start == first and re.match(r"# ", _plain(line))):
+                raise ValueError(f"unknown section {line.strip()!r}: move it out, or name it "
+                                 "under `beta_headings:` in the draft's frontmatter to ship it")
+        if not as_is and _may_be_notes(line):
             raise ValueError(f"may be working notes, so neither shipped nor dropped: {line.strip()!r}")
     else:
-        if expected:
+        if expected and not as_is:
             raise ValueError("a filled draft with neither working-notes heading; if it has "
                              "no notes, say `working_notes: none` in its frontmatter")
         return text, 0
@@ -101,20 +135,30 @@ def _split_notes(text: str, expected: bool) -> tuple[str, int]:
     return "\n".join(lines[:start]), sum(1 for x in lines[start:] if x.strip())
 
 
+def _allowed(value) -> frozenset[str]:
+    """`beta_headings`: a title or a list of titles. Anything else allows nothing."""
+    values = [value] if isinstance(value, str) else value if isinstance(value, list) else []
+    return frozenset(_plain(v).strip(" #*_:").casefold() for v in values if isinstance(v, str))
+
+
 def reader_text(body: str, removed: list[int] | None = None,
-                expected: bool = False, as_is: bool = False) -> str:
+                expected: bool = False, as_is: bool = False,
+                allowed: frozenset[str] | None = None) -> str:
     """A draft as a reader should see it: the trailing working notes and
     comments removed, wikilinks flattened to their display text. A comment left
     open or anything that may or may not be notes is refused. `removed` gets
     the count of note lines taken out. `expected`: the dispatcher filled this
     draft, so it should carry notes. `as_is`: the writer says it carries none,
-    and nothing is looked for."""
+    so the words are not searched for. `allowed`: section titles the writer
+    ships; None means the text is the writer's own and sections are not checked."""
     text = _COMMENT.sub("", body)
     if "%%" in text or "<!--" in text:
         raise ValueError("a comment is opened and never closed")
     if as_is and any(_is_working(x) for x in text.splitlines()):
         raise ValueError("`working_notes: none`, but a working-notes heading is there")
-    text, count = (text, 0) if as_is else _split_notes(text, expected)
+    if allowed is None:
+        allowed = _ANY
+    text, count = _split_notes(text, expected, as_is, allowed)
     if removed is not None:
         removed.append(count)
     text = re.sub(r"!\[\[[^\]]*\]\]", "", text)
@@ -189,7 +233,8 @@ def build_beta_pack(vault: Vault, ts, title: str, front: str = "",
                                    meta.get("agent") == "refactor" and bool(meta.get("pack_sha"))),
                                # Only the word: a blank value is None, not consent.
                                as_is=isinstance(meta.get("working_notes"), str)
-                               and meta["working_notes"].lower() == "none")
+                               and meta["working_notes"].lower() == "none",
+                               allowed=_allowed(meta.get("beta_headings")))
             removed[draft] = count[0]
         except ValueError as e:
             raise ValueError(f"draft {draft!r}: {e}") from e

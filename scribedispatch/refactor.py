@@ -93,7 +93,7 @@ def refactor(project: dict, draft: str, number: int, constraints: list[str], run
         "refactor_of": f"[[{draft}]]",
         "paragraph": number,
         "constraints": constraints,
-        **({"working_notes": meta["working_notes"]} if "working_notes" in meta else {}),
+        **{k: meta[k] for k in ("working_notes", "beta_headings") if k in meta},
         "agent": "refactor",
         "runner": runner.name,
         "model": runner.model or "default",
