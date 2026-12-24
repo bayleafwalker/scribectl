@@ -96,12 +96,12 @@ _LABEL = re.compile(r"^(?:[\w'’#]+(?: [\w'’#]+){0,2} ?:(?: |$)"
                     r"|(?i:notes?|to ?do)[.]?$"
                     r"|(?:TODO|TK|FIXME|NB|XXX)\b)")
 _STRONG = re.compile(r"(?i)\b(?:notes?|to ?do|fixme|tk)\b")
-# Speech is excused only after a personal pronoun: note labels use the same verbs
-# ("Added:", "Questions asked:").
-_SPEECH = re.compile(r"(?i)^(?:(?:then|and|but|so) )?(?:he|she|i|we|they|you) "
-                     r"(?:said|says|asked|asks|whispered|replied|answered|shouted|called|"
-                     r"wrote|murmured|muttered|cried|began|continued|added|repeated|yelled)\b"
-                     r"[^.!?:]{0,40}:")
+# Speech is excused only after he, she, they, I or we: note labels and change
+# reports use the same verbs ("Added:", "I added:", "You asked:").
+_SPOKE = "said|whispered|replied|answered|shouted|murmured|muttered|cried|yelled"
+_SPEECH = re.compile(r"(?i)^(?:(?:then|and|but|so) )?"
+                     rf"(?:(?:he|she|they) (?:{_SPOKE}|says|asked|asks|called|wrote|began)"
+                     rf"|(?:I|we) (?:{_SPOKE}))\b[^.!?:]{{0,40}}:")
 
 
 def _key(line: str) -> str:

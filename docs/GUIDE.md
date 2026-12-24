@@ -353,7 +353,8 @@ to ship it whole. Before the notes, only prose and scene breaks ship unasked,
 plus a `# Title` on the first line. A heading, list, quote, callout, table,
 code, bold lead-in, label such as `Note:` or `TODO`, or a short line that does not end
 like a sentence stops the render and is named (a colon lead-in to quoted speech
-passes only after a personal pronoun, as in `Then she said:`); list the ones you do mean to
+passes only after he, she, they, I or we and a verb of speaking, as in
+`Then she said:`); list the ones you do mean to
 ship under `beta_headings:` in that draft's frontmatter. A private remark
 written as an ordinary sentence cannot be told from prose and will ship. Front
 matter is your own text and is not checked. The refusal prints the frontmatter lines to

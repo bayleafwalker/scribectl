@@ -283,6 +283,8 @@ NOTES = "\n\n## Introduced candidates\n- none\n\n## Uncertainties\n- none"
     "Questions:\n— Does the SECRET hold?",
     'Added: "The SECRET."', 'Repeated phrases: "the SECRET"', 'Beta reader asked: "SECRET?"',
     "Added:\n— The SECRET holds.", 'Lines added:\n"The SECRET."', "Questions asked:\n— SECRET?",
+    "I added:\n— The SECRET.", 'I added: "The SECRET."', 'I added two lines here:\n"The SECRET."', "We added:\n– The SECRET.",
+    'I repeated: "the SECRET"', 'You asked: "SECRET?"',
 ])
 @pytest.mark.parametrize("tail,front", [(NOTES, ""), ("", ""), ("", "working_notes: none")])
 def test_beta_stops_at_an_unknown_section_and_names_it(project, capsys, section, tail, front):
