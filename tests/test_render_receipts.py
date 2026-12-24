@@ -279,6 +279,8 @@ NOTES = "\n\n## Introduced candidates\n- none\n\n## Uncertainties\n- none"
     "Open question: who has the SECRET?", "*Continuity:* the SECRET holds.", "(TODO check the SECRET.)",
     "Notes for the next draft of this chapter: SECRET.", "→ the SECRET holds.", "☐ the SECRET holds.",
     "TK the SECRET goes here.", "NOTES.\n\nThe SECRET holds.",
+    'Cut lines:\n"The SECRET."', 'Alternate ending:\n"The SECRET."', "Continuity:\n– The SECRET holds.",
+    "Questions:\n— Does the SECRET hold?",
 ])
 @pytest.mark.parametrize("tail,front", [(NOTES, ""), ("", ""), ("", "working_notes: none")])
 def test_beta_stops_at_an_unknown_section_and_names_it(project, capsys, section, tail, front):
@@ -294,7 +296,7 @@ def test_beta_stops_at_an_unknown_section_and_names_it(project, capsys, section,
 def test_beta_ships_ordinary_prose(project, capsys):
     prose = ("# One\n\n\"Yes,\" she said.\n\n— Never, he said, and the lamp went out—\n\n"
              "*She was gone.*\n\nOne thing was certain: the tide would not wait.\n\n"
-             "Then she said:\n\"Wait.\"\n\nPrivate Harlan — the tall one — spoke first.\n\n"
+             "Then she said:\n\"Wait.\"\n\nHe said: \"Go.\"\n\nMara whispered: “Run.”\n\nPrivate Harlan — the tall one — spoke first.\n\n"
              "Remember the summer we had — the long one.\n\nIdeas came to him slowly: none were good.\n\n"
              "[[Mara Vey|Mara]] waited.\n\n* * *\n\nShe **never** came back.\n\n---\n\nThe end.")
     draft(project, "Invented", prose + NOTES)
@@ -308,6 +310,14 @@ def test_beta_headings_accepts_numbers_and_marked_lines(project, capsys, entry, 
     path.write_text(path.read_text(encoding="utf-8").replace("---\n", f"---\nbeta_headings: {entry}\n", 1),
                     encoding="utf-8")
     assert run(capsys, "beta")[0] == 0
+
+
+def test_beta_names_an_entry_that_needs_quotes(project, capsys):
+    path = draft(project, "Invented", "Prose.\n\nHe knew: the tide had turned." + NOTES)
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "---\n", "---\nbeta_headings:\n  - He knew: the tide had turned.\n", 1), encoding="utf-8")
+    code, _, err = run(capsys, "beta")
+    assert code != 0 and "quotes" in err
 
 
 def test_beta_ships_the_sections_the_writer_allows(project, capsys):

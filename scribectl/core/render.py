@@ -81,6 +81,9 @@ _LABEL = re.compile(r"^(?:[\w'’#]+(?: [\w'’#]+){0,2} ?:(?: |$)"
                     r"|(?i:notes?|to ?do)[.]?$"
                     r"|(?:TODO|TK|FIXME|NB|XXX)\b)")
 _STRONG = re.compile(r"(?i)\b(?:notes?|to ?do|fixme|tk)\b")
+_SPEECH = re.compile(r"(?i)\b(?:said|says|asked|asks|whispered|replied|answered|shouted|called|"
+                     r"wrote|murmured|muttered|cried|began|continued|added|repeated|yelled)\b"
+                     r"[^:]{0,40}:")
 
 
 def _key(line: str) -> str:
@@ -98,11 +101,13 @@ def _not_prose(lines: list[str], i: int) -> bool:
         return True
     if _MARKUP.match(plain) or unicodedata.category(plain[0]).startswith("S"):
         return True
-    # "Then she said:" over a line of speech.
-    after = next((x.strip() for x in lines[i + 1:] if x.strip()), "")
-    if plain.endswith(":") and after[:1] in ('"', "“", "‘", "'", "—", "–", "«") \
-            and not _STRONG.search(plain):
-        return False
+    # "Then she said:" before a line of speech, on the same line or the next.
+    speech = _SPEECH.search(plain)
+    if speech and not _STRONG.search(plain[:speech.end()]):
+        rest = plain[speech.end():].strip() or next(
+            (x.strip() for x in lines[i + 1:] if x.strip()), "")
+        if rest[:1] in ('"', "“", "‘", "'", "—", "–", "«"):
+            return False
     if _LABEL.match(re.sub(r"[*_]+", "", plain).lstrip("([{ ")):
         return True
     # Single emphasis, a leading wikilink or a short line must read as a sentence.
@@ -166,6 +171,8 @@ def _split_notes(text: str, expected: bool, as_is: bool = False,
 def _allowed(value) -> frozenset[str]:
     """`beta_headings`: one entry or a list. A blank entry allows nothing."""
     values = value if isinstance(value, list) else [value]
+    if any(isinstance(v, (dict, list)) for v in values):
+        raise ValueError("a `beta_headings` entry is not one line of text: put it in quotes")
     return frozenset(k for v in values if isinstance(v, (str, int, float))
                      for k in [_key(str(v))] if k)
 
