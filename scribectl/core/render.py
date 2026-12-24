@@ -69,26 +69,33 @@ def _may_be_notes(line: str) -> bool:
     return len(low.split()) <= 8 and not re.search(r"[.!?]['\"”’]?$", low)
 
 
-def _section_title(lines: list[str], i: int) -> str | None:
-    """The title, if line `i` opens a section: a heading, a setext or HTML
-    heading, a callout, a bold line, or a label over a list."""
+# What a manuscript line may look like. Listing the forms notes take failed, so
+# this lists prose instead and refuses the rest.
+_MARKUP = re.compile(r"^(?:[#>|=~`<+]|\*\*|__|\[(?!\[)|!(?!\[)|[-*•] |\d+[.)] )")
+_ENDS = re.compile(r"(?:[.!?…\"”’'»—)\]]|[.!?,][*_]+)$")
+_LABEL = re.compile(r"^[*_\[]*(?:notes?|to ?do|tk|private|remember|reminders?|ideas?|comments?|"
+                    r"author|draft|fix(?:me)?|aside)\b[^.!?]{0,30}?[:—–]", re.IGNORECASE)
+
+
+def _key(line: str) -> str:
+    """A line or title as `beta_headings` matches it: without its markers."""
+    return _plain(line).strip(" #*_:>-").casefold()
+
+
+def _not_prose(lines: list[str], i: int) -> bool:
+    """Is line `i` anything but manuscript prose or a scene break?"""
     plain = _plain(lines[i])
-    m = (re.match(r"#{1,6}(?: +(.*?))?(?: +#+)?$", plain)
-         or re.match(r"<h[1-6]\b[^>]*>(.*?)(?:</h[1-6]>)?$", plain, re.IGNORECASE)
-         or re.match(r"> *\[![^\]]*\][+-]? *(.*)$", plain)
-         or re.match(r"(?:\*\*|__)([^*_]+)(?:\*\*|__):?$", plain))
-    if m:
-        return (m.group(1) or "").strip(" *_:")
-    if not plain or _THEMATIC.match(plain) or _NOTE_ITEM.match(plain):
-        return None
+    if not plain or _THEMATIC.match(plain):
+        return False
     under = lines[i + 1].strip() if i + 1 < len(lines) else ""
-    if re.match(r"(?:=+|-{2,})$", under):
-        return plain
-    if plain.endswith(":") and len(plain.split()) <= 6:
-        after = next((x.strip() for x in lines[i + 1:] if x.strip()), "")
-        if _NOTE_ITEM.match(after):
-            return plain.strip(" *_:")
-    return None
+    if re.match(r"(?:=+|-+)$", under):      # a setext heading, or a break too close
+        return True
+    if _MARKUP.match(plain) or _LABEL.match(plain):
+        return True
+    # Single emphasis, a leading wikilink or a short line must read as a sentence.
+    if plain[0] in "*_[" or len(plain.split()) <= 8:
+        return not _ENDS.search(plain)
+    return False
 
 
 def _split_notes(text: str, expected: bool, as_is: bool = False,
@@ -101,12 +108,12 @@ def _split_notes(text: str, expected: bool, as_is: bool = False,
     for start, line in enumerate(lines):
         if not as_is and _is_working(line):
             break
-        title = _section_title(lines, start)
-        if title is not None:
-            if allowed is not _ANY and title.casefold() in allowed:
+        if allowed is not _ANY:
+            if _key(line) in allowed:
                 continue
-            if allowed is not _ANY and not (start == first and re.match(r"# ", _plain(line))):
-                raise ValueError(f"unknown section {line.strip()!r}: move it out, or name it "
+            if not (start == first and re.match(r"# ", _plain(line))) and _not_prose(lines, start):
+                raise ValueError(f"unknown section or line that may not be prose: {line.strip()!r}: "
+                                 "move it out, leave a blank line above a scene break, or list it "
                                  "under `beta_headings:` in the draft's frontmatter to ship it")
         if not as_is and _may_be_notes(line):
             raise ValueError(f"may be working notes, so neither shipped nor dropped: {line.strip()!r}")
@@ -136,9 +143,10 @@ def _split_notes(text: str, expected: bool, as_is: bool = False,
 
 
 def _allowed(value) -> frozenset[str]:
-    """`beta_headings`: a title or a list of titles. Anything else allows nothing."""
-    values = [value] if isinstance(value, str) else value if isinstance(value, list) else []
-    return frozenset(_plain(v).strip(" #*_:").casefold() for v in values if isinstance(v, str))
+    """`beta_headings`: one entry or a list. A blank entry allows nothing."""
+    values = value if isinstance(value, list) else [value]
+    return frozenset(k for v in values if isinstance(v, (str, int, float))
+                     for k in [_key(str(v))] if k)
 
 
 def reader_text(body: str, removed: list[int] | None = None,
