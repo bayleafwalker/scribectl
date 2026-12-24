@@ -14,6 +14,10 @@ from pathlib import Path
 
 import yaml
 
+# Derived outputs the engine writes and never reads back (render-out, blind
+# comparisons): loading them would let a copy stand in for the note it copies.
+DERIVED_TYPES = ("beta_pack", "comparison_candidate")
+
 WIKILINK = re.compile(r"\[\[([^\]|]+?)(?:\|[^\]]+)?\]\]")
 SECTION = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
 
@@ -82,6 +86,8 @@ class Vault:
         v = cls(root=root)
         for p in sorted(root.rglob("*.md")):
             note = _parse(p)
+            if note.type in DERIVED_TYPES:
+                continue
             v.notes[p.stem] = note
         return v
 

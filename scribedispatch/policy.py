@@ -19,6 +19,9 @@ DEFAULT_REVIEW_KINDS = ("canon", "voice")
 # back to plan per-variant reviews — the dispatcher parsing its own naming
 # convention, never engine state.
 VARIANT_TAG = re.compile(r" \(v(\d+)\)$")
+# Likewise the tag `refactor` stamps: a copy is reviewed alongside, whatever
+# its name sorts next to.
+REFACTOR_TAG = re.compile(r" \(refactor \d+\)$")
 # Gamedev tie-ins get the mechanics lane by default: a fic where magic works
 # differently than the game is canon rot in both directions.
 SET_REVIEW_KINDS = {"gamedev": ("canon", "voice", "mechanics")}
@@ -45,6 +48,12 @@ def variant_count(contract: dict | None) -> int:
         return max(1, int((contract or {}).get("variants") or 1))
     except (TypeError, ValueError):
         return 1
+
+
+def _targets(drafts: list[str]) -> list[str]:
+    """The newest draft (or variant set), plus every refactor copy."""
+    plain = [d for d in drafts if not REFACTOR_TAG.search(d)]
+    return (_variant_set(plain) if plain else []) + [d for d in drafts if d not in plain]
 
 
 def _variant_set(drafts: list[str]) -> list[str]:
@@ -110,31 +119,27 @@ def plan(state: dict, contracts: dict[str, dict],
                                             variant=i, variants_total=n)
                                    for i in range(1, n + 1)]
         elif s in ("has_draft", "reviewed"):
-            targets = _variant_set(row["drafts"])
+            targets = _targets(row["drafts"])
             kinds = review_kinds(contract, default_kinds)
-            if len(targets) == 1:
-                present = {r["kind"] for r in row["reviews"]}
+            # Lanes are per draft: the reviews are the information the writer's
+            # pick runs on. Each review reads only its own draft — no agent
+            # judges another agent's draft.
+            outstanding = False
+            # A review without a `draft:` field (hand-written) still counts
+            # while there is only one draft it can be about.
+            plain = [d for d in targets if not REFACTOR_TAG.search(d)]
+            for draft in targets:
+                about = (draft, "") if plain == [draft] else (draft,)
+                present = {r["kind"] for r in row["reviews"] if r["draft"] in about}
                 for kind in kinds:
                     if kind not in present:
-                        dispatches.append(Dispatch(f"review_{kind}", card,
-                                                   f"draft lacks {kind} review",
-                                                   draft=targets[0], kind=kind))
-                if all(k in present for k in kinds):
-                    notes.append(f"{card}: fully reviewed — the rest is the writer's")
-            else:
-                # Per-variant lanes: the reviews are the information the
-                # writer's pick runs on. Each review reads only its own
-                # variant — no agent judges another agent's draft.
-                outstanding = False
-                for draft in targets:
-                    present = {r["kind"] for r in row["reviews"] if r["draft"] == draft}
-                    for kind in kinds:
-                        if kind not in present:
-                            outstanding = True
-                            dispatches.append(Dispatch(f"review_{kind}", card,
-                                                       f"variant lacks {kind} review",
-                                                       draft=draft, kind=kind))
-                if not outstanding:
-                    notes.append(f"{card}: all {len(targets)} variants fully "
-                                 "reviewed — the writer picks")
+                        outstanding = True
+                        reason = (f"draft lacks {kind} review" if len(targets) == 1
+                                  else f"one of {len(targets)} drafts lacks {kind} review")
+                        dispatches.append(Dispatch(f"review_{kind}", card, reason,
+                                                   draft=draft, kind=kind))
+            if not outstanding:
+                notes.append(f"{card}: fully reviewed — the rest is the writer's"
+                             if len(targets) == 1 else
+                             f"{card}: all {len(targets)} drafts fully reviewed — the writer picks")
     return dispatches, notes

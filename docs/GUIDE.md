@@ -336,3 +336,38 @@ exist for scripting; if you are typing an escaped apostrophe, use the inbox.
 | ideation captured into the loop | brainstorm skill exit protocol (capture → propose → mine) | — (#1094 done) |
 | local/no-cost model fills | claude runner only | #1075/#1076 vllm + routing |
 | dispatch in the real vault | engine only | after 1074 verdict → #1080 |
+
+## Beta readers
+
+`scribectl beta` compiles the drafts, in card order, into one sha-stamped file
+at `control/renders/<project> (beta pack).md` (or `--out`). Write
+`body/Front Matter.md` to put your own text in front. `%% comments %%` and
+wikilink brackets are removed. So are the working notes at the end of a draft,
+when they are exactly `## Introduced candidates` / `## Uncertainties` followed
+by bullets; the command says how many lines it left out of each draft. Anything
+else that might be notes (another spelling, a short line naming them, prose
+after them, only one of the two headings, a filled draft with neither) stops
+the render and names the line: edit the draft, or, if it carries no notes at
+all and the words are your prose, add `working_notes: none` to its frontmatter
+to ship it whole. A card with several drafts stops the render until you
+name one with `--pick "<draft name>"`. This is a render, not a copy to edit:
+regenerating replaces it and nothing reads it back. It does not need Longform.
+
+## Coming back after a break, or after sync trouble
+
+`scribectl receipts` lists every draft with its frozen pack, checks the pack
+still matches its hash, says whether canon has moved since, and reports sync
+hazards (conflict copies, two files with one name, half-written notes). It
+exits non-zero on a hazard or a broken pack and writes nothing into the
+project; `--json` is a versioned report. `--export FILE` writes every project
+file with its hash into one new file outside the project, enough to rebuild it.
+That file holds your full text: keep it private. It covers the project folder
+only, not source notes elsewhere in the vault or comparisons written elsewhere
+with `--out`. A sweep refuses to write into a name that two files share, or over
+a file that changed while it was running.
+
+`scribectl effort "<card>" --minutes N --outcome kept|reworked|rejected`
+records what reviewing a draft cost you, in `control/effort/Review effort.md`.
+
+Paragraph revision and blind model comparison are dispatch commands; see
+[DISPATCH.md](DISPATCH.md).

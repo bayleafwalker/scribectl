@@ -63,7 +63,7 @@ guide is the front door.
 
 Dispatch (the agent layer) is optional and pluggable: the default runner
 shells out to the `claude` CLI, and a `dispatch.yaml` can route per-skill to
-any OpenAI-compatible endpoint (e.g. a local vllm writer — see
+`codex` or any OpenAI-compatible endpoint (e.g. a local vllm writer — see
 `ops/vllm-writer/`).
 
 ## Layout

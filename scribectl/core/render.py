@@ -1,0 +1,218 @@
+"""Render-out: the beta-reader pack (docs/DESIGN.md, "Render-out is not copy-out").
+
+One-way and derived: card order plus one draft per card plus the writer's front
+matter, stamped with a content sha. Nothing reads it back. It never chooses
+between drafts — a card with several needs the writer to name one.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import unicodedata
+from dataclasses import dataclass
+
+from .vault import Vault, Note, _parse
+
+# The voicer's working notes (.agents/skills/body_fill.md) are not manuscript:
+# `## Introduced candidates` and `## Uncertainties`, bullets, at the end. Only
+# that shape is removed. Anything else that might be notes is refused, because
+# a guess either ships the notes or drops the author's text.
+_TITLE_LINE = re.compile(r"^(?:#{1,6} +(.+?)(?: +#+)?|(?:\*\*|__)([^*_]+)(?:\*\*|__):?)$")
+_WORKING_TITLES = {"introduced candidates", "uncertainties"}
+_NOTE_ITEM = re.compile(r"^(?:[-*+•]|\d+[.)]) +\S")
+_THEMATIC = re.compile(r"^(?:[-*_] *){3,}$")
+_SUSPECT = re.compile(r"uncertaint|candidate")
+_MARKED = re.compile(r"^(?:#|\*\*|__|[-*+•>|<]|\d+[.)])")
+_COMMENT = re.compile(r"%%.*?%%|<!--.*?-->", re.DOTALL)
+_LINK = re.compile(r"!?\[\[([^\]|]+?)(?:\|([^\]]+))?\]\]")
+
+
+@dataclass
+class BetaPack:
+    markdown: str
+    sha: str
+    included: list[tuple[str, str]]   # (card, draft)
+    omitted: list[str]                # cards with no draft yet
+    removed: dict[str, int]           # draft -> working-note lines left out
+
+
+def _plain(line: str) -> str:
+    """A line for matching only: width and spacing variants folded."""
+    return " ".join(unicodedata.normalize("NFKC", line).split())
+
+
+def _is_working(line: str) -> bool:
+    """A heading or bold line that is exactly one of the contract's titles,
+    with the numbering or parenthetical a model may add."""
+    m = _TITLE_LINE.match(_plain(line))
+    if not m:
+        return False
+    title = re.sub(r"^\d+(?:\.\d+)*[.)]? +", "", (m.group(1) or m.group(2)).strip(" *_:"))
+    title = re.sub(r" *\([^)]*\)$", "", title.strip(" *_:"))
+    return title.lower() in _WORKING_TITLES
+
+
+def _may_be_notes(line: str) -> bool:
+    """Might this line title the working notes? It names them and is marked,
+    a label, or too short to be a sentence."""
+    plain = _plain(line)
+    low = plain.lower()
+    if not _SUSPECT.search(low):
+        return False
+    if low.strip(" .,;:!?") in _WORKING_TITLES | {"uncertainty"}:
+        return True
+    if _MARKED.match(plain):
+        return True
+    if re.match(r"(?:[a-z]+ ){0,3}[a-z]*(?:uncertaint|candidate)[a-z]*(?: [a-z]+){0,2} ?(?:\([^)]*\) ?)?[:—–-]", low):
+        return True
+    return len(low.split()) <= 8 and not re.search(r"[.!?]['\"”’]?$", low)
+
+
+def _split_notes(text: str, expected: bool) -> tuple[str, int]:
+    """(manuscript, number of note lines removed)."""
+    lines = text.splitlines()
+    for start, line in enumerate(lines):
+        if _is_working(line):
+            break
+        if _may_be_notes(line):
+            raise ValueError(f"may be working notes, so neither shipped nor dropped: {line.strip()!r}")
+    else:
+        if expected:
+            raise ValueError("a filled draft with neither working-notes heading; if it has "
+                             "no notes, say `working_notes: none` in its frontmatter")
+        return text, 0
+    found = {title for title in _WORKING_TITLES
+             for x in lines[start:] if _is_working(x) and title in _plain(x).lower()}
+    if found != _WORKING_TITLES:
+        raise ValueError("only one of the two working-notes headings is there, so the other "
+                         "section may be under another name: " + repr(lines[start].strip()))
+    item = False
+    for line in lines[start + 1:]:
+        stripped = line.strip()
+        if not stripped or stripped.lower() in ("none", "(none)", "none."):
+            continue
+        if _is_working(line):
+            item = False
+        elif _NOTE_ITEM.match(stripped) and not _THEMATIC.match(stripped):
+            item = True
+        elif not (item and line[:1] in (" ", "\t")):
+            raise ValueError("text follows the working notes that is not a note bullet: "
+                             f"{stripped[:80]!r}")
+    return "\n".join(lines[:start]), sum(1 for x in lines[start:] if x.strip())
+
+
+def reader_text(body: str, removed: list[int] | None = None,
+                expected: bool = False, as_is: bool = False) -> str:
+    """A draft as a reader should see it: the trailing working notes and
+    comments removed, wikilinks flattened to their display text. A comment left
+    open or anything that may or may not be notes is refused. `removed` gets
+    the count of note lines taken out. `expected`: the dispatcher filled this
+    draft, so it should carry notes. `as_is`: the writer says it carries none,
+    and nothing is looked for."""
+    text = _COMMENT.sub("", body)
+    if "%%" in text or "<!--" in text:
+        raise ValueError("a comment is opened and never closed")
+    if as_is and any(_is_working(x) for x in text.splitlines()):
+        raise ValueError("`working_notes: none`, but a working-notes heading is there")
+    text, count = (text, 0) if as_is else _split_notes(text, expected)
+    if removed is not None:
+        removed.append(count)
+    text = re.sub(r"!\[\[[^\]]*\]\]", "", text)
+    text = _LINK.sub(lambda m: m.group(2) or m.group(1).split("#")[0], text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _stamp(body: str) -> str:
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:12]
+
+
+_RENDERED = re.compile(r"\A---\ntype: beta_pack\nbeta_sha: ([0-9a-f]{12})\n---\n\n"
+                       r"(.*)\n_Beta copy \1\. Generated; edits here are not read back\._\n\Z",
+                       re.DOTALL)
+
+
+def unedited(rendered: str) -> bool:
+    """Is this file exactly what a render wrote? A hand-edited copy is not ours
+    to replace."""
+    m = _RENDERED.match(rendered)
+    return bool(m) and _stamp(m.group(2)) == m.group(1)
+
+
+def _order(card: Note, position_fields) -> tuple:
+    pos = []
+    for f in position_fields:
+        try:
+            pos.append(int(card.meta.get(f, 0)))
+        except (TypeError, ValueError):
+            raise ValueError(f"[[{card.name}]]: `{f}` is not a number: {card.meta.get(f)!r}")
+    return (tuple(pos), card.name)
+
+
+def build_beta_pack(vault: Vault, ts, title: str, front: str = "",
+                    picks: tuple[str, ...] = ()) -> BetaPack:
+    included: list[tuple[str, str]] = []
+    omitted: list[str] = []
+    ambiguous: list[str] = []
+    used: set[str] = set()
+    chunks: list[str] = []
+    removed: dict[str, int] = {}
+    # The vault keys notes by stem, so one of two same-named files silently
+    # hides the other; a draft in that position is a choice between drafts.
+    stems: dict[str, list] = {}
+    for p in sorted(vault.root.rglob("*.md")):
+        stems.setdefault(p.stem, []).append(p)
+    clashes = [paths for paths in stems.values()
+               if len(paths) > 1 and any(_parse(p).type == "draft" for p in paths)]
+    if clashes:
+        raise ValueError("two files share a draft's name, rename one:\n  " + "\n  ".join(
+            ", ".join(str(p.relative_to(vault.root)) for p in paths) for paths in clashes))
+    for card in sorted(vault.by_type(ts.card_type), key=lambda c: _order(c, ts.position_fields)):
+        # The draft's own `card:` field only: a prose link to another card
+        # must not make this draft that card's chapter.
+        drafts = sorted(n.name for n in vault.by_type("draft")
+                        if card.name in n.links("card"))
+        if not drafts:
+            omitted.append(card.name)
+            continue
+        chosen = [d for d in drafts if d in picks]
+        if len(chosen) > 1 or (not chosen and len(drafts) > 1):
+            ambiguous.append(f"[[{card.name}]]: " + ", ".join(f'"{d}"' for d in drafts))
+            continue
+        draft = chosen[0] if chosen else drafts[0]
+        used.add(draft)
+        try:
+            count: list[int] = []
+            meta = vault.notes[draft].meta
+            text = reader_text(vault.notes[draft].body, count,
+                               # A refactor copy of a filled draft keeps its notes.
+                               expected=meta.get("agent") == "body_fill" or (
+                                   meta.get("agent") == "refactor" and bool(meta.get("pack_sha"))),
+                               # Only the word: a blank value is None, not consent.
+                               as_is=isinstance(meta.get("working_notes"), str)
+                               and meta["working_notes"].lower() == "none")
+            removed[draft] = count[0]
+        except ValueError as e:
+            raise ValueError(f"draft {draft!r}: {e}") from e
+        if not text:
+            raise ValueError(f"draft {draft!r} has no reader-facing text")
+        included.append((card.name, draft))
+        chunks.append(text)
+    if ambiguous:
+        raise ValueError("more than one draft, name the one to ship with --pick:\n  "
+                         + "\n  ".join(ambiguous))
+    unknown = sorted(set(picks) - used)
+    if unknown:
+        raise ValueError("--pick names no card's draft: " + ", ".join(unknown))
+    if not chunks:
+        raise ValueError("no drafts to render")
+    parts = [f"# {title}"]
+    if front.strip():
+        count = []
+        parts.append(reader_text(front, count))
+        removed["Front Matter"] = count[0]
+    parts.append("\n\n* * *\n\n".join(chunks))
+    body = "\n\n".join(parts) + "\n"
+    sha = _stamp(body)
+    md = (f"---\ntype: beta_pack\nbeta_sha: {sha}\n---\n\n{body}\n"
+          f"_Beta copy {sha}. Generated; edits here are not read back._\n")
+    return BetaPack(md, sha, included, omitted, removed)

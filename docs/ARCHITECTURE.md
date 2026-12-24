@@ -101,6 +101,9 @@ scribectl adopt <legacy-note>          wrap a vault note as a canon-node STUB
 scribectl capture <title>              land a raw transcript (stdin or --from)
                                        as a dated source note under sources/ and
                                        register it under the project's sources:
+scribectl beta [--pick DRAFT]           one-way manuscript render for beta readers
+scribectl receipts [--json]             verify frozen packs, report sync hazards
+scribectl effort <card> --minutes N     record the writer's review effort
 ```
 
 `-p/--project` may be omitted when the argument (a card name, a path) resolves
@@ -115,7 +118,8 @@ to exactly one project, or when cwd is inside a project subtree.
    `adopt`/`init`, card + contract scaffolds via `new card`, and dated source
    notes under `sources/` via `capture` — which also grows the scribe-project
    note's `sources:` frontmatter list (the one config edit into a human-authored
-   note, never its body). `core/` takes the vault as data; only `cli.py` holds
+   note, never its body). Also the generated `control/renders/` beta pack and
+   the append-only `control/effort/` record. `core/` takes the vault as data; only `cli.py` holds
    write paths.
 2. **Status is derived, never stored.** No status enums in frontmatter,
    anywhere, including the generated dashboard's inputs.

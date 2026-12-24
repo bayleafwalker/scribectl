@@ -30,6 +30,8 @@ import yaml
 
 from .config import DEFAULTS, DEFAULT_ROOTS, ProjectConfig, discover_projects, vault_roots
 from .core.contextpack import build_pack
+from .core.receipts import EXPORT_SCHEMA, SCHEMA, export_files, hazards, receipts
+from .core.render import build_beta_pack, unedited
 from .core.miningpack import build_mining_pack, build_reconciliation_pack
 from .core.digest import build_digest, render_digest
 from .doctor import run_doctor
@@ -204,6 +206,101 @@ def cmd_pack(args) -> int:
         print(f"scribectl: warning: {warn}", file=sys.stderr)
     return 0
 
+
+
+def cmd_beta(args) -> int:
+    cfg = _select(args.project)
+    ts = _ts(cfg)
+    front = cfg.roots["body"] / "Front Matter.md"
+    try:
+        pack = build_beta_pack(Vault.load(cfg.root), ts, cfg.name,
+                               _parse(front).body if front.is_file() else "",
+                               tuple(args.pick))
+    except ValueError as e:
+        raise CLIError(str(e)) from e
+    out = Path(args.out) if args.out else \
+        cfg.roots["control"] / "renders" / f"{cfg.name} (beta pack).md"
+    # Regenerating replaces an earlier render and nothing else.
+    if out.exists() and not unedited(out.read_text(encoding="utf-8", errors="replace")):
+        raise CLIError(f"refusing to overwrite {out}: it is not an unedited beta pack")
+    _replace_text_atomic(out, pack.markdown)
+    print(f"wrote {out}  (sha {pack.sha}, {len(pack.included)} draft(s))")
+    for card, draft in pack.included:
+        note = pack.removed.get(draft)
+        print(f"  {card}: {draft}" + (f"  ({note} working-note lines left out)" if note else ""))
+    if pack.removed.get("Front Matter"):
+        print(f"  Front Matter: {pack.removed['Front Matter']} working-note lines left out")
+    if pack.omitted:
+        print("  no draft yet, left out: " + ", ".join(pack.omitted))
+    return 0
+
+
+def cmd_receipts(args) -> int:
+    cfg = _select(args.project, card=args.card)
+    found = hazards(cfg.root)
+    try:
+        rows = receipts(Vault.load(cfg.root), _ts(cfg), cfg.pack_output, args.card)
+    except Exception as e:
+        raise CLIError("cannot read the project: " + "; ".join(found or [str(e)])) from e
+    if args.card and not rows:
+        print(f"no drafts for [[{args.card}]]", file=sys.stderr)
+    broken = [r for r in rows if r["pack"] in ("missing", "altered")]
+    if args.export:
+        dest = Path(args.export).resolve()
+        if args.card:
+            raise CLIError("--export covers the whole project; drop --card")
+        if dest.exists() or not dest.parent.is_dir() or dest.is_relative_to(cfg.root.resolve()):
+            raise CLIError(f"--export needs a new file in an existing directory outside the project: {dest}")
+    if args.json or args.export:
+        effort = cfg.roots["control"] / "effort" / EFFORT_NOTE
+        report = json.dumps({"schema": SCHEMA, "project": cfg.name, "drafts": rows,
+                          "hazards": found,
+                          "review_effort": [l[2:] for l in effort.read_text(encoding="utf-8").splitlines()
+                                            if l.startswith("- ")] if effort.is_file() else []},
+                            ensure_ascii=False, indent=2, default=str)
+    if args.export:
+        bundle = {"schema": EXPORT_SCHEMA, "receipts": json.loads(report),
+                  "files": export_files(cfg.root)}
+        with open(args.export, "x", encoding="utf-8") as f:
+            json.dump(bundle, f, ensure_ascii=False, indent=1)
+        print(f"wrote {args.export}  ({len(bundle['files'])} files — private: full project text)")
+    if args.json:
+        print(report)
+    elif not args.export:
+        for r in rows:
+            moved = " (canon changed since)" if r["canon_changed_since"] else ""
+            print(f"{r['card']}: {r['draft']}  pack {r['pack_sha'] or '-'} {r['pack']}{moved}")
+            if r["pack_path"] and r["pack"] == "verified":
+                print(f"    {r['pack_path']}")
+        for h in found:
+            print(f"hazard: {h}")
+    return 1 if broken or found else 0
+
+
+EFFORT_NOTE = "Review effort.md"
+
+
+def cmd_effort(args) -> int:
+    """The writer's own record of what reviewing a draft cost. Append-only."""
+    cfg = _select(args.project, card=args.card)
+    vault = Vault.load(cfg.root)
+    note = vault.resolve(args.card)
+    if note is None or note.type != _ts(cfg).card_type:
+        raise CLIError(f"no card named {args.card!r}")
+    if args.minutes < 0:
+        raise CLIError("--minutes cannot be negative")
+    path = cfg.roots["control"] / "effort" / EFFORT_NOTE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        path.write_text("---\ntype: review_effort\n---\n\n# Review effort\n\n", encoding="utf-8")
+    extra = " ".join((args.note or "").split())
+    # A hand edit may have left no trailing newline; never join the writer's line.
+    gap = "" if path.read_bytes().endswith(b"\n") else "\n"
+    with path.open("a", encoding="utf-8") as f:
+        f.write(f"{gap}- {date.today().isoformat()} [[{args.card}]] {args.minutes:g} min, "
+                f"{args.outcome}" + (f": {extra}" if extra else "") + "\n")
+    print(f"recorded in {path}")
+    return 0
 
 
 def cmd_timeline(args) -> int:
@@ -419,6 +516,13 @@ def _replace_text_atomic(path: Path, text: str) -> None:
             os.unlink(tmp_name)
 
 
+def _unchanged_since(path: Path, read: str) -> None:
+    """A sync or a hand edit since the sweep read `path` wins: stop before
+    replacing it. The checkbox stays, so a rerun picks the change up."""
+    if path.read_text(encoding="utf-8") != read:
+        raise CLIError(f"{path.name} changed during the sweep — not replaced, run it again")
+
+
 def _mine(cfg: ProjectConfig, dry_run: bool, standalone: bool = False) -> int:
     """Queue review-report candidates into the inbox as pending (mining is
     mechanics: only the writer's checkbox ever decides). Creates the inbox
@@ -475,6 +579,7 @@ def _sweep(cfg: ProjectConfig, dry_run: bool) -> int:
     # land in must keep its checkbox, not lose it to a half-executed sweep.
     vault = Vault.load(cfg.root)
     ts = _ts(cfg)
+    stems = [p.stem for p in cfg.root.rglob("*.md")]
     ok: list = []
     for c in decided:
         node = vault.resolve(c.target)
@@ -484,6 +589,9 @@ def _sweep(cfg: ProjectConfig, dry_run: bool) -> int:
         elif c.verdict == "accept" and node.type not in ts.node_types:
             print(f"scribectl: warning: [[{c.target}]] is {node.type}, not a fact-bearing "
                   f"node ({', '.join(ts.node_types)}) — candidate stays in the inbox", file=sys.stderr)
+        elif c.verdict == "accept" and stems.count(node.name) > 1:
+            print(f"scribectl: warning: [[{c.target}]] names {stems.count(node.name)} files "
+                  f"(sync conflict?) — candidate stays in the inbox", file=sys.stderr)
         else:
             ok.append(c)
 
@@ -524,6 +632,7 @@ def _sweep(cfg: ProjectConfig, dry_run: bool) -> int:
         if new == original:
             print(f"facts already present in [[{target}]]; replay is idempotent")
         else:
+            _unchanged_since(node.path, original)
             _replace_text_atomic(node.path, new)
             print(f"ratified {len(cs)} fact{'s' if len(cs) != 1 else ''} into [[{target}]]")
     # The sweep is a small recoverable multi-file protocol, not a filesystem
@@ -546,6 +655,7 @@ def _sweep(cfg: ProjectConfig, dry_run: bool) -> int:
             print(f"appended {n} receipt{'s' if n != 1 else ''} to {cfg.ratification_log.name}")
         else:
             print(f"receipts already present in {cfg.ratification_log.name}; replay is idempotent")
+        _unchanged_since(inbox, text)
         _replace_text_atomic(inbox, remove_candidates(text, ok))
     print(f"cleared {len(ok)} candidate{'s' if len(ok) != 1 else ''} from {inbox.name}; {pending} pending remain")
     return 0
@@ -1018,6 +1128,30 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("card")
     p.add_argument("-p", "--project")
     p.set_defaults(fn=cmd_pack)
+
+    p = sub.add_parser("beta", help="render-out: one-way sha-stamped manuscript for beta readers")
+    p.add_argument("-p", "--project")
+    p.add_argument("--pick", action="append", default=[], metavar="DRAFT",
+                   help="draft to ship for a card that has several (repeatable)")
+    p.add_argument("--out", help="output file (default: control/renders/<project> (beta pack).md)")
+    p.set_defaults(fn=cmd_beta)
+
+    p = sub.add_parser("receipts",
+                       help="verify every draft's frozen pack and list sync hazards (read-only)")
+    p.add_argument("-p", "--project")
+    p.add_argument("--card")
+    p.add_argument("--json", action="store_true", help=f"report as {SCHEMA}")
+    p.add_argument("--export", metavar="FILE",
+                   help=f"write every project file, hashed, as {EXPORT_SCHEMA}")
+    p.set_defaults(fn=cmd_receipts)
+
+    p = sub.add_parser("effort", help="record the review effort a card's draft took")
+    p.add_argument("card")
+    p.add_argument("-p", "--project")
+    p.add_argument("--minutes", type=float, required=True)
+    p.add_argument("--outcome", choices=["kept", "reworked", "rejected"], required=True)
+    p.add_argument("--note")
+    p.set_defaults(fn=cmd_effort)
 
     p = sub.add_parser("timeline",
                        help="print the standing timeline: corrections applied, prose dropped")

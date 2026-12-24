@@ -52,6 +52,46 @@ paths. Why the CLI as the API and not imports: the CLI is the audited surface
 — every pack the dispatcher feeds an agent was frozen by the same command a
 human would run, and the dispatcher can be replaced without touching core.
 
+## Manual commands: refactor and compare
+
+Neither is ever planned or fired by `watch`.
+
+`scribe-dispatch refactor --draft NAME` lists the draft's paragraphs;
+`--paragraph N --constraint "…"` (repeatable) lands a copy of the draft with
+that one paragraph replaced, as `<draft> (refactor K).md`. The source draft is
+never edited. The copy is an ordinary draft, and every refactor copy gets its own review
+lanes.
+
+`scribe-dispatch compare` runs several arrangements on one frozen pack:
+
+```yaml
+arrangements:
+  - name: direct
+    drafts: [{runner: claude}]
+  - name: cheap-then-edit
+    drafts: [{runner: openai, base_url: http://127.0.0.1:8080}]
+    editor: {runner: claude}
+  - name: several-angles
+    drafts:
+      - {runner: codex, model: <model>, role: Lead with structure.}
+      - {runner: codex, model: <model>, role: Lead with voice.}
+    editor: {runner: claude}
+```
+
+```
+scribe-dispatch compare run    --card CARD --arrangements FILE --id NAME
+scribe-dispatch compare record --id NAME --pick A|none --minutes N [--violation B="why"]
+scribe-dispatch compare reveal --id NAME
+```
+
+Candidates land under `control/comparisons/NAME/` as A, B, C with no model
+identity, typed `comparison_candidate`, which the engine does not load: they
+are neither drafts nor canon. Identities, every intermediate draft, errors,
+elapsed time and token usage (where the backend reports it; money cost is
+recorded as unknown) sit under `sealed/`. `reveal` refuses until a pick is
+recorded; a candidate marked as breaking canon cannot be the pick. One pass
+only, and no configuration changes as a result.
+
 ## The policy (v1)
 
 Derived state is the only trigger; nothing is stored, nothing is scheduled.
@@ -76,10 +116,11 @@ completed pass dispatches nothing.
 
 ## Runners
 
-One abstraction, `Runner.generate(prompt) -> text`, three backends:
+One abstraction, `Runner.generate(prompt) -> text`, these backends:
 
 | runner   | what it is | when |
 |----------|-----------|------|
+| `codex` | `codex exec` headless subprocess, read-only sandbox, empty working directory, its own `CODEX_HOME` (`~/.config/scribectl/codex`, or `SCRIBE_DISPATCH_CODEX_HOME`; log in there once) so global instructions stay out; needs an explicit model | subscription alternative to `claude` |
 | `claude` | `claude -p` headless subprocess (installed, authenticated) | default; frontier quality for reviews and fills |
 | `openai` | OpenAI-compatible chat endpoint via stdlib urllib — vLLM on the RTX 3090 (`~/.config/vllm/` service pattern, port 8080) | local writer model; no per-token cost, private |
 | `fake`   | canned responses from a directory | contact tests; zero network |
@@ -93,8 +134,8 @@ the top-level keys as fallback; an explicit `--runner` pins one backend for
 the whole pass. A skill entry may carry a `variants:` list (#1100) — per-fill
 route overlays (`runner` / `model` / `base_url` / `temperature`) applied when
 a contract asks for `variants: N`; entries past the list's end ride the plain
-skill route. `codex` joins as a fourth backend if/when the CLI is
-installed — the abstraction is the contract, not the vendor.
+skill route. The abstraction
+is the contract, not the vendor.
 
 ```yaml
 skills:
@@ -142,7 +183,7 @@ The dispatcher writes the frontmatter itself (deterministic: type, kind,
 links, `pack_sha`, `agent`, `model`, `generated`); the agent supplies only the
 body. A review's `verdict:` line is parsed from the agent output and defaults
 to `issues` when unparsable — fail toward the writer looking, never away.
-`refactor` (paragraph-level, new file out) is deferred until the loop earns it.
+`refactor` and `synthesize` belong to the manual commands above.
 
 ## Testing
 

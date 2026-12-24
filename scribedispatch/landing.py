@@ -8,13 +8,14 @@ agent failed to state parses as `issues`: fail toward the writer looking.
 """
 from __future__ import annotations
 
+import re
 from datetime import date
 from pathlib import Path
 
 from . import DispatchError
 
 
-def _strip_frontmatter(body: str) -> str:
+def strip_frontmatter(body: str) -> str:
     """Agents are told not to emit frontmatter; if one does anyway, it does
     not get to stamp its own metadata."""
     if body.startswith("---\n"):
@@ -24,11 +25,21 @@ def _strip_frontmatter(body: str) -> str:
     return body
 
 
-def _write_new(path: Path, text: str) -> Path:
-    if path.exists():
-        raise DispatchError(f"refusing to overwrite existing file: {path}")
+# Where the voicer's working notes start, however the model marked them.
+# Unmarked, only a line that is nothing but the title counts: prose may begin
+# with either word.
+_TITLE = r"(?:\d+[.)]\s*)?(?:introduced candidates|uncertainties)"
+WORKING = re.compile(rf"(?i)^\s*(?:(?:#{{1,6}}\s+|\*\*|__)\s*{_TITLE}\b"
+                     rf"|{_TITLE}\s*(?:\([^)]*\))?\s*:?\s*$)")
+
+
+def write_new(path: Path, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    try:
+        with path.open("x", encoding="utf-8") as f:   # exclusive: no race
+            f.write(text)
+    except FileExistsError as e:
+        raise DispatchError(f"refusing to overwrite existing file: {path}") from e
     return path
 
 
@@ -55,7 +66,7 @@ def land_draft(root: Path, card: str, contract: dict, body: str,
         "---",
         "", "",
     ])
-    return _write_new(root / rel, fm + _strip_frontmatter(body).strip() + "\n")
+    return write_new(root / rel, fm + strip_frontmatter(body).strip() + "\n")
 
 
 def parse_verdict(body: str) -> tuple[str, str]:
@@ -68,7 +79,7 @@ def parse_verdict(body: str) -> tuple[str, str]:
 
 def land_review(root: Path, card: str, kind: str, draft: str, body: str,
                 pack_sha: str | None, runner: str, model: str | None) -> Path:
-    verdict, rest = parse_verdict(_strip_frontmatter(body))
+    verdict, rest = parse_verdict(strip_frontmatter(body))
     fm = "\n".join([
         "---",
         "type: review_report",
@@ -85,4 +96,4 @@ def land_review(root: Path, card: str, kind: str, draft: str, body: str,
         "", "",
     ])
     path = root / "reviews" / kind / f"{draft} — {kind} review.md"
-    return _write_new(path, fm + rest.strip() + "\n")
+    return write_new(path, fm + rest.strip() + "\n")
