@@ -226,7 +226,8 @@ def cmd_beta(args) -> int:
     _replace_text_atomic(out, pack.markdown)
     print(f"wrote {out}  (sha {pack.sha}, {len(pack.included)} draft(s))")
     for card, draft in pack.included:
-        print(f"  {card}: {draft}")
+        note = pack.removed.get(draft)
+        print(f"  {card}: {draft}" + (f"  ({note} working-note lines left out)" if note else ""))
     if pack.omitted:
         print("  no draft yet, left out: " + ", ".join(pack.omitted))
     return 0
@@ -291,8 +292,10 @@ def cmd_effort(args) -> int:
     if not path.exists():
         path.write_text("---\ntype: review_effort\n---\n\n# Review effort\n\n", encoding="utf-8")
     extra = " ".join((args.note or "").split())
+    # A hand edit may have left no trailing newline; never join the writer's line.
+    gap = "" if path.read_bytes().endswith(b"\n") else "\n"
     with path.open("a", encoding="utf-8") as f:
-        f.write(f"- {date.today().isoformat()} [[{args.card}]] {args.minutes:g} min, "
+        f.write(f"{gap}- {date.today().isoformat()} [[{args.card}]] {args.minutes:g} min, "
                 f"{args.outcome}" + (f": {extra}" if extra else "") + "\n")
     print(f"recorded in {path}")
     return 0

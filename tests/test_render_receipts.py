@@ -166,7 +166,8 @@ def test_effort_appends_only(project, capsys):
 
 @pytest.mark.parametrize("heading", ["### Introduced candidates", "# Introduced candidates",
                                      "**Introduced candidates**", " ## Uncertainties",
-                                     "## Uncertainties (none)", "## Uncertainties and choices",
+                                     "## Uncertainties (none)", "## 2.1 Uncertainties",
+                                     "## Introduced \u00a0candidates", "__Uncertainties__:",
                                      "**Uncertainties (3)**", "## 2. Introduced candidates"])
 def test_beta_drops_working_notes_however_marked(project, capsys, heading):
     draft(project, "Invented", f"Prose [[Mara Vey#Arc]] ![[map.png]].\n\n{heading}\n\n- a guild")
@@ -183,6 +184,16 @@ def test_beta_drops_working_notes_however_marked(project, capsys, heading):
     "Prose.\n\n## Uncertainties of the Crown\n\nMore prose.",
     "Prose.\n\n**Uncertainties plagued her.**\n\nMore prose.",
     "Prose.\n\n## Uncertainties\n- a\n\n## Notes on choices\nSECRET",
+    # drifted or unmarked titles: neither shipped nor silently dropped
+    *[f"Prose.\n\n{t}\n\n- SECRET" for t in (
+        "## Uncertainty", "**Uncertainty**", "## Introduced candidate", "## Candidates",
+        "## Areas of uncertainty", "## Candidates introduced", "## Uncertainties and choices",
+        "- **Uncertainties**", "Uncertainties — see", "Uncertainties：see", "• Uncertainties: x",
+        "| Uncertainties |", "<h2>Uncertainties</h2>", "Uncertainties\n---")],
+    "Prose.\n\n## Candidates\n- SECRET\n\n## Uncertainties\n- none",
+    # anything but bullets after the notes may be the manuscript going on
+    *[f"Prose.\n\n## Uncertainties\n- a\n\n{t}\n\nMore prose." for t in (
+        "* * *", "---", "**The Ford**", "### The Ford", "She crossed.")],
 ])
 def test_beta_refuses_what_it_cannot_clean(project, capsys, body):
     draft(project, "Invented", body)
@@ -190,13 +201,32 @@ def test_beta_refuses_what_it_cannot_clean(project, capsys, body):
     assert not (project / "control" / "renders").exists()
 
 
-@pytest.mark.parametrize("heading", ["## 3 Uncertainties", "## Uncertainty",
-                                     "## Candidates introduced", "- **Uncertainties**"])
+@pytest.mark.parametrize("heading", ["## 3 Uncertainties", "## Introduced candidates ##"])
 def test_beta_drops_more_marks(project, capsys, heading):
-    draft(project, "Invented", f"Uncertainties plagued her for days.\n\n{heading}\n\nSECRET")
+    draft(project, "Invented", f"Uncertainties plagued her for days.\n\n{heading}\n\n- SECRET")
     assert run(capsys, "beta")[0] == 0
     text = next((project / "control" / "renders").glob("*.md")).read_text(encoding="utf-8")
     assert "SECRET" not in text and "plagued her" in text
+
+
+@pytest.mark.parametrize("prose", ["Uncertainty gnawed at her all night.",
+                                   "The candidates for mayor stood in the rain and waited."])
+def test_beta_keeps_prose_that_only_mentions_the_words(project, capsys, prose):
+    draft(project, "Invented", f"{prose}\n\n* * *\n\nShe left.\n\n## Introduced candidates\n\n- a guild\n"
+          "  with a hall\n\n## Uncertainties\n\n- none")
+    code, out, _ = run(capsys, "beta")
+    assert code == 0 and "working-note lines left out" in out
+    text = next((project / "control" / "renders").glob("*.md")).read_text(encoding="utf-8")
+    assert prose in text and "She left." in text and "guild" not in text and "hall" not in text
+
+
+def test_effort_never_joins_a_hand_written_line(project, capsys):
+    args = ("effort", CARD, "--minutes", "1", "--outcome", "kept")
+    assert run(capsys, *args)[0] == 0
+    path = project / "control" / "effort" / "Review effort.md"
+    path.write_text(path.read_text(encoding="utf-8") + "my own line", encoding="utf-8")
+    assert run(capsys, *args)[0] == 0
+    assert "my own line\n- " in path.read_text(encoding="utf-8")
 
 
 def test_beta_refuses_two_drafts_with_one_name(project, capsys):

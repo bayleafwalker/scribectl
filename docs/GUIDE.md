@@ -341,9 +341,12 @@ exist for scripting; if you are typing an escaped apostrophe, use the inbox.
 
 `scribectl beta` compiles the drafts, in card order, into one sha-stamped file
 at `control/renders/<project> (beta pack).md` (or `--out`). Write
-`body/Front Matter.md` to put your own text in front. Working sections
-(`Introduced candidates`, `Uncertainties`), `%% comments %%` and wikilink
-brackets are removed. A card with several drafts stops the render until you
+`body/Front Matter.md` to put your own text in front. `%% comments %%` and
+wikilink brackets are removed. So are the working notes at the end of a draft,
+when they are exactly `## Introduced candidates` / `## Uncertainties` followed
+by bullets; the command says how many lines it left out of each draft. Anything
+else that might be notes (another spelling, a short line naming them, prose
+after them) stops the render and names the line: edit the draft. A card with several drafts stops the render until you
 name one with `--pick "<draft name>"`. This is a render, not a copy to edit:
 regenerating replaces it and nothing reads it back. It does not need Longform.
 

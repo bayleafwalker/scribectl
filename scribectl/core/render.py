@@ -8,17 +8,21 @@ from __future__ import annotations
 
 import hashlib
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from .vault import Vault, Note, _parse
 
-# The voicer's working notes (.agents/skills/body_fill.md) are not manuscript.
-# Models drift on how they mark them, so any heading level and bold count too.
-_HEADING = re.compile(r"^\s*(#{1,6})\s+(.*)$")
-_BOLD = re.compile(r"^\s*(?:[-*+]\s+)?(\*\*|__)(.+?)\1:?\s*$")
-_WORKING_TITLES = {"introduced candidates", "candidates introduced", "uncertainties",
-                   "uncertainty", "uncertainties and choices"}
-_STEMS = ("introduced candidates", "candidates introduced", "uncertaint")
+# The voicer's working notes (.agents/skills/body_fill.md) are not manuscript:
+# `## Introduced candidates` and `## Uncertainties`, bullets, at the end. Only
+# that shape is removed. Anything else that might be notes is refused, because
+# a guess either ships the notes or drops the author's text.
+_TITLE_LINE = re.compile(r"^(?:#{1,6} +(.+?)(?: +#+)?|(?:\*\*|__)([^*_]+)(?:\*\*|__):?)$")
+_WORKING_TITLES = {"introduced candidates", "uncertainties"}
+_NOTE_ITEM = re.compile(r"^(?:[-*+•]|\d+[.)]) +\S")
+_THEMATIC = re.compile(r"^(?:[-*_] *){3,}$")
+_SUSPECT = re.compile(r"uncertaint|candidate")
+_MARKED = re.compile(r"^(?:#|\*\*|__|[-*+•>|<]|\d+[.)])")
 _COMMENT = re.compile(r"%%.*?%%|<!--.*?-->", re.DOTALL)
 _LINK = re.compile(r"!?\[\[([^\]|]+?)(?:\|([^\]]+))?\]\]")
 
@@ -29,54 +33,75 @@ class BetaPack:
     sha: str
     included: list[tuple[str, str]]   # (card, draft)
     omitted: list[str]                # cards with no draft yet
+    removed: dict[str, int]           # draft -> working-note lines left out
 
 
-def _title(text: str) -> str:
-    """A title without its markers or the numbering the prompt invites."""
-    text = re.sub(r"^\s*(?:>\s*)*(?:[-*+]\s+)?", "", text).strip(" \t#*_:")
-    return re.sub(r"^\d+[.)]?\s+", "", text).strip(" \t*_:").lower()
+def _plain(line: str) -> str:
+    """A line for matching only: width and spacing variants folded."""
+    return " ".join(unicodedata.normalize("NFKC", line).split())
 
 
-def _is_working(title: str) -> bool:
-    return re.sub(r"\s*\([^)]*\)$", "", _title(title)) in _WORKING_TITLES
-
-
-def _looks_working(line: str) -> bool:
-    """Could this line start the working notes? A heading, a bold lead, a
-    `Title:` label or a line that is only the title. Prose that merely begins
-    with the word is none of these."""
-    bare = _title(line)
-    if not bare.startswith(_STEMS):
+def _is_working(line: str) -> bool:
+    """A heading or bold line that is exactly one of the contract's titles,
+    with the numbering or parenthetical a model may add."""
+    m = _TITLE_LINE.match(_plain(line))
+    if not m:
         return False
-    marked = re.match(r"^\s*(?:>\s*)*(?:[-*+]\s+)?(?:#{1,6}\s|\*\*|__)", line)
-    label = re.match(r"[a-z ]{0,40}(?:\([^)]*\)\s*)?(?:\*\*|__)?\s*:", bare)
-    return bool(marked or label) or _is_working(line)
+    title = re.sub(r"^\d+(?:\.\d+)*[.)]? +", "", (m.group(1) or m.group(2)).strip(" *_:"))
+    title = re.sub(r" *\([^)]*\)$", "", title.strip(" *_:"))
+    return title.lower() in _WORKING_TITLES
 
 
-def reader_text(body: str) -> str:
-    """A draft as a reader should see it: working sections and comments removed,
-    wikilinks flattened to their display text. It never guesses: a comment left
-    open, a line that may be a working title, or a later section after the
-    notes (which might be either) is refused."""
+def _may_be_notes(line: str) -> bool:
+    """Might this line title the working notes? It names them and is marked,
+    a label, or too short to be a sentence."""
+    plain = _plain(line)
+    low = plain.lower()
+    if not _SUSPECT.search(low):
+        return False
+    if _MARKED.match(plain):
+        return True
+    if re.match(r"(?:[a-z]+ ){0,3}[a-z]*(?:uncertaint|candidate)[a-z]*(?: [a-z]+){0,2} ?(?:\([^)]*\) ?)?[:—–-]", low):
+        return True
+    return len(low.split()) <= 8 and not re.search(r"[.!?]['\"”’]?$", low)
+
+
+def _split_notes(text: str) -> tuple[str, int]:
+    """(manuscript, number of note lines removed)."""
+    lines = text.splitlines()
+    for start, line in enumerate(lines):
+        if _is_working(line):
+            break
+        if _may_be_notes(line):
+            raise ValueError(f"may be working notes, so neither shipped nor dropped: {line.strip()!r}")
+    else:
+        return text, 0
+    item = False
+    for line in lines[start + 1:]:
+        stripped = line.strip()
+        if not stripped or stripped.lower() in ("none", "(none)", "none."):
+            continue
+        if _is_working(line):
+            item = False
+        elif _NOTE_ITEM.match(stripped) and not _THEMATIC.match(stripped):
+            item = True
+        elif not (item and line[:1] in (" ", "\t")):
+            raise ValueError("text follows the working notes that is not a note bullet: "
+                             f"{stripped[:80]!r}")
+    return "\n".join(lines[:start]), sum(1 for x in lines[start:] if x.strip())
+
+
+def reader_text(body: str, removed: list[int] | None = None) -> str:
+    """A draft as a reader should see it: the trailing working notes and
+    comments removed, wikilinks flattened to their display text. A comment left
+    open or anything that may or may not be notes is refused. `removed` gets
+    the count of note lines taken out."""
     text = _COMMENT.sub("", body)
     if "%%" in text or "<!--" in text:
         raise ValueError("a comment is opened and never closed")
-    out: list[str] = []
-    skip_level = 0      # heading level of the working section being skipped
-    for line in text.splitlines():
-        heading, bold = _HEADING.match(line), _BOLD.match(line)
-        title = heading.group(2) if heading else bold.group(2) if bold else None
-        if title is not None and _is_working(title):
-            level = len(heading.group(1)) if heading else 2
-            skip_level = min(skip_level or level, level)
-        elif skip_level:
-            if heading and len(heading.group(1)) <= skip_level:
-                raise ValueError(f"a section follows the working notes: {line.strip()!r}")
-        elif _looks_working(line):
-            raise ValueError(f"working notes would ship: {line.strip()!r}")
-        if not skip_level:
-            out.append(line)
-    text = "\n".join(out)
+    text, count = _split_notes(text)
+    if removed is not None:
+        removed.append(count)
     text = re.sub(r"!\[\[[^\]]*\]\]", "", text)
     text = _LINK.sub(lambda m: m.group(2) or m.group(1).split("#")[0], text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
@@ -115,6 +140,7 @@ def build_beta_pack(vault: Vault, ts, title: str, front: str = "",
     ambiguous: list[str] = []
     used: set[str] = set()
     chunks: list[str] = []
+    removed: dict[str, int] = {}
     # The vault keys notes by stem, so one of two same-named files silently
     # hides the other; a draft in that position is a choice between drafts.
     stems: dict[str, list] = {}
@@ -140,7 +166,9 @@ def build_beta_pack(vault: Vault, ts, title: str, front: str = "",
         draft = chosen[0] if chosen else drafts[0]
         used.add(draft)
         try:
-            text = reader_text(vault.notes[draft].body)
+            count: list[int] = []
+            text = reader_text(vault.notes[draft].body, count)
+            removed[draft] = count[0]
         except ValueError as e:
             raise ValueError(f"draft {draft!r}: {e}") from e
         if not text:
@@ -163,4 +191,4 @@ def build_beta_pack(vault: Vault, ts, title: str, front: str = "",
     sha = _stamp(body)
     md = (f"---\ntype: beta_pack\nbeta_sha: {sha}\n---\n\n{body}\n"
           f"_Beta copy {sha}. Generated; edits here are not read back._\n")
-    return BetaPack(md, sha, included, omitted)
+    return BetaPack(md, sha, included, omitted, removed)
