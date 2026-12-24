@@ -96,14 +96,19 @@ _LABEL = re.compile(r"^(?:[\w'’#]+(?: [\w'’#]+){0,2} ?:(?: |$)"
                     r"|(?i:notes?|to ?do)[.]?$"
                     r"|(?:TODO|TK|FIXME|NB|XXX)\b)")
 _STRONG = re.compile(r"(?i)\b(?:notes?|to ?do|fixme|tk)\b")
-_SPEECH = re.compile(r"(?i)\b(?:said|says|asked|asks|whispered|replied|answered|shouted|called|"
+# Speech is excused only after a personal pronoun: note labels use the same verbs
+# ("Added:", "Questions asked:").
+_SPEECH = re.compile(r"(?i)^(?:(?:then|and|but|so) )?(?:he|she|i|we|they|you) "
+                     r"(?:said|says|asked|asks|whispered|replied|answered|shouted|called|"
                      r"wrote|murmured|muttered|cried|began|continued|added|repeated|yelled)\b"
-                     r"[^:]{0,40}:")
+                     r"[^.!?:]{0,40}:")
 
 
 def _key(line: str) -> str:
-    """A line or title as `beta_headings` matches it: without its markers."""
-    return _plain(line).strip(" #*_:>-").casefold()
+    """A line or title as `beta_headings` matches it: without its markers,
+    unless it is nothing but markers."""
+    plain = _plain(line)
+    return (plain.strip(" #*_:>-") or plain).casefold()  # "#" is a scene break
 
 
 def _not_prose(lines: list[str], i: int) -> bool:
@@ -301,7 +306,8 @@ def build_beta_pack(vault: Vault, ts, title: str, front: str = "",
         raise ValueError(
             "lines that may not be prose. Nothing was written. For each draft, move them out "
             "(or leave a blank line above a scene break), or, to ship them, paste this into "
-            "its frontmatter:\n" + "".join(
+            "its frontmatter (if it has `beta_headings` already, add the entries to that list):\n"
+            + "".join(
                 f"\ndraft {name!r}:\n{_allow_block(lines)}" for name, lines in refused.items()))
     unknown = sorted(set(picks) - used)
     if unknown:

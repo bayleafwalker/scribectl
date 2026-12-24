@@ -281,6 +281,8 @@ NOTES = "\n\n## Introduced candidates\n- none\n\n## Uncertainties\n- none"
     "TK the SECRET goes here.", "NOTES.\n\nThe SECRET holds.",
     'Cut lines:\n"The SECRET."', 'Alternate ending:\n"The SECRET."', "Continuity:\n– The SECRET holds.",
     "Questions:\n— Does the SECRET hold?",
+    'Added: "The SECRET."', 'Repeated phrases: "the SECRET"', 'Beta reader asked: "SECRET?"',
+    "Added:\n— The SECRET holds.", 'Lines added:\n"The SECRET."', "Questions asked:\n— SECRET?",
 ])
 @pytest.mark.parametrize("tail,front", [(NOTES, ""), ("", ""), ("", "working_notes: none")])
 def test_beta_stops_at_an_unknown_section_and_names_it(project, capsys, section, tail, front):
@@ -296,7 +298,7 @@ def test_beta_stops_at_an_unknown_section_and_names_it(project, capsys, section,
 def test_beta_ships_ordinary_prose(project, capsys):
     prose = ("# One\n\n\"Yes,\" she said.\n\n— Never, he said, and the lamp went out—\n\n"
              "*She was gone.*\n\nOne thing was certain: the tide would not wait.\n\n"
-             "Then she said:\n\"Wait.\"\n\nHe said: \"Go.\"\n\nMara whispered: “Run.”\n\nPrivate Harlan — the tall one — spoke first.\n\n"
+             "Then she said:\n\"Wait.\"\n\nHe said: \"Go.\"\n\nShe whispered: “Run.”\n\nPrivate Harlan — the tall one — spoke first.\n\n"
              "Remember the summer we had — the long one.\n\nIdeas came to him slowly: none were good.\n\n"
              "[[Mara Vey|Mara]] waited.\n\n* * *\n\nShe **never** came back.\n\n---\n\nThe end.")
     draft(project, "Invented", prose + NOTES)
@@ -327,6 +329,14 @@ def test_beta_prints_frontmatter_that_allows_every_refused_line(project, capsys)
     assert code != 0 and "Invented" in err
     block = err[err.index("beta_headings:"):].rstrip() + "\n"
     path.write_text(path.read_text(encoding="utf-8").replace("---\n", "---\n" + block, 1), encoding="utf-8")
+    assert run(capsys, "beta")[0] == 0
+
+
+@pytest.mark.parametrize("marker", ["#", "##", "--"])
+def test_beta_allows_a_line_that_is_only_markers(project, capsys, marker):
+    path = draft(project, "Invented", f"Prose.\n\n{marker}\n\nMore." + NOTES)
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "---\n", f"---\nbeta_headings: ['{marker}']\n", 1), encoding="utf-8")
     assert run(capsys, "beta")[0] == 0
 
 
