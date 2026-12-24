@@ -274,6 +274,11 @@ NOTES = "\n\n## Introduced candidates\n- none\n\n## Uncertainties\n- none"
     "> ## Notes\nSECRET", "> **Notes**\nSECRET", "- **Notes**", "> > [!note]\n> > SECRET",
     "- [ ] SECRET", "<details><summary>x</summary>SECRET</details>", "<b>Notes</b>", "[^1]: SECRET",
     "```\nSECRET\n```", "| SECRET |", "#Notes\nSECRET", "Todo\n-\nSECRET", "Note: the SECRET is out.",
+    "Working notes: the SECRET is out.", "Editor's note: SECRET stays.", "Continuity: SECRET stays.",
+    "(Note: SECRET stays.)", "TODO check the SECRET", "Note to self - SECRET stays.", "POV: SECRET.",
+    "Open question: who has the SECRET?", "*Continuity:* the SECRET holds.", "(TODO check the SECRET.)",
+    "Notes for the next draft of this chapter: SECRET.", "→ the SECRET holds.", "☐ the SECRET holds.",
+    "TK the SECRET goes here.", "NOTES.\n\nThe SECRET holds.",
 ])
 @pytest.mark.parametrize("tail,front", [(NOTES, ""), ("", ""), ("", "working_notes: none")])
 def test_beta_stops_at_an_unknown_section_and_names_it(project, capsys, section, tail, front):
@@ -289,6 +294,8 @@ def test_beta_stops_at_an_unknown_section_and_names_it(project, capsys, section,
 def test_beta_ships_ordinary_prose(project, capsys):
     prose = ("# One\n\n\"Yes,\" she said.\n\n— Never, he said, and the lamp went out—\n\n"
              "*She was gone.*\n\nOne thing was certain: the tide would not wait.\n\n"
+             "Then she said:\n\"Wait.\"\n\nPrivate Harlan — the tall one — spoke first.\n\n"
+             "Remember the summer we had — the long one.\n\nIdeas came to him slowly: none were good.\n\n"
              "[[Mara Vey|Mara]] waited.\n\n* * *\n\nShe **never** came back.\n\n---\n\nThe end.")
     draft(project, "Invented", prose + NOTES)
     code, _, err = run(capsys, "beta")

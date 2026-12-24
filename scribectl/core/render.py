@@ -73,8 +73,14 @@ def _may_be_notes(line: str) -> bool:
 # this lists prose instead and refuses the rest.
 _MARKUP = re.compile(r"^(?:[#>|=~`<+]|\*\*|__|\[(?!\[)|!(?!\[)|[-*•] |\d+[.)] )")
 _ENDS = re.compile(r"(?:[.!?…\"”’'»—)\]]|[.!?,][*_]+)$")
-_LABEL = re.compile(r"^[*_\[]*(?:notes?|to ?do|tk|private|remember|reminders?|ideas?|comments?|"
-                    r"author|draft|fix(?:me)?|aside)\b[^.!?]{0,30}?[:—–]", re.IGNORECASE)
+# A label of up to three words, a longer one naming notes, a note word before a
+# dash, or an editor's shout: none of these is a sentence.
+_LABEL = re.compile(r"^(?:[\w'’#]+(?: [\w'’#]+){0,2} ?:(?: |$)"
+                    r"|[^.!?:]{0,60}\b(?i:notes?|to ?do|fixme)\b[^.!?:]{0,60}:"
+                    r"|(?i:notes?(?: to self)?|to ?do|reminder|idea|comment|aside|fixme) ?[-—–]"
+                    r"|(?i:notes?|to ?do)[.]?$"
+                    r"|(?:TODO|TK|FIXME|NB|XXX)\b)")
+_STRONG = re.compile(r"(?i)\b(?:notes?|to ?do|fixme|tk)\b")
 
 
 def _key(line: str) -> str:
@@ -90,7 +96,14 @@ def _not_prose(lines: list[str], i: int) -> bool:
     under = lines[i + 1].strip() if i + 1 < len(lines) else ""
     if re.match(r"(?:=+|-+)$", under):      # a setext heading, or a break too close
         return True
-    if _MARKUP.match(plain) or _LABEL.match(plain):
+    if _MARKUP.match(plain) or unicodedata.category(plain[0]).startswith("S"):
+        return True
+    # "Then she said:" over a line of speech.
+    after = next((x.strip() for x in lines[i + 1:] if x.strip()), "")
+    if plain.endswith(":") and after[:1] in ('"', "“", "‘", "'", "—", "–", "«") \
+            and not _STRONG.search(plain):
+        return False
+    if _LABEL.match(re.sub(r"[*_]+", "", plain).lstrip("([{ ")):
         return True
     # Single emphasis, a leading wikilink or a short line must read as a sentence.
     if plain[0] in "*_[" or len(plain.split()) <= 8:
@@ -105,23 +118,31 @@ def _split_notes(text: str, expected: bool, as_is: bool = False,
     private notes under a name nobody anticipated."""
     lines = text.splitlines()
     first = next((i for i, x in enumerate(lines) if x.strip()), None)
+    refused: list[str] = []
+    notes_at = None
     for start, line in enumerate(lines):
         if not as_is and _is_working(line):
+            notes_at = start
             break
         if allowed is not _ANY:
             if _key(line) in allowed:
                 continue
             if not (start == first and re.match(r"# ", _plain(line))) and _not_prose(lines, start):
-                raise ValueError(f"unknown section or line that may not be prose: {line.strip()!r}: "
-                                 "move it out, leave a blank line above a scene break, or list it "
-                                 "under `beta_headings:` in the draft's frontmatter to ship it")
+                refused.append(line.strip())
+                continue
         if not as_is and _may_be_notes(line):
             raise ValueError(f"may be working notes, so neither shipped nor dropped: {line.strip()!r}")
-    else:
+    if refused:
+        raise ValueError("unknown sections or lines that may not be prose: "
+                         + "; ".join(repr(x) for x in refused)
+                         + ". Move them out, leave a blank line above a scene break, or list them "
+                           "under `beta_headings:` in the draft's frontmatter to ship them")
+    if notes_at is None:
         if expected and not as_is:
             raise ValueError("a filled draft with neither working-notes heading; if it has "
                              "no notes, say `working_notes: none` in its frontmatter")
         return text, 0
+    start = notes_at
     found = {title for title in _WORKING_TITLES
              for x in lines[start:] if _is_working(x) and title in _plain(x).lower()}
     if found != _WORKING_TITLES:
