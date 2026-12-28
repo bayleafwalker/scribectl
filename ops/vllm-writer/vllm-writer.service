@@ -8,6 +8,11 @@ Wants=network-online.target
 After=network-online.target
 # One model fits the 24 GB budget at a time.
 Conflicts=vllm-devstral.service
+# Give up after 5 failed starts instead of looping for ever. The window is wide
+# because a start can fail minutes in, while the model loads. After fixing the
+# cause: systemctl --user reset-failed vllm-writer
+StartLimitIntervalSec=30min
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -17,11 +22,12 @@ EnvironmentFile=%h/.config/vllm/writer.env
 ExecStart=%h/.local/bin/vllm-writer-run
 
 # Ensure stop actually stops the container (don't just kill the client)
-ExecStop=/usr/bin/docker stop -t 60 vllm-writer
-ExecStopPost=-/usr/bin/docker rm -f vllm-writer
+# Via env: docker is not in /usr/bin everywhere (NixOS).
+ExecStop=-/usr/bin/env docker stop -t 60 vllm-writer
+ExecStopPost=-/usr/bin/env docker rm -f vllm-writer
 
 Restart=on-failure
-RestartSec=3
+RestartSec=10
 TimeoutStopSec=75
 
 [Install]

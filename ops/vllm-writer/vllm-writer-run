@@ -17,7 +17,7 @@ PORT="${VLLM_PORT:-8080}"
 # auto, not half: Gemma 3 rejects float16 outright, and awq_marlin handles
 # bf16 fine on Ampere — let the model config decide.
 DTYPE="${WRITER_DTYPE:-auto}"
-MAX_LEN="${VLLM_MAX_LEN:-16384}"
+MAX_LEN="${VLLM_MAX_LEN:-7168}"
 GPU_MEM="${GPU_MEM_UTIL:-0.85}"
 MAX_NUM_SEQS="${MAX_NUM_SEQS:-1}"
 MAX_BATCH_TOKENS="${MAX_BATCH_TOKENS:-2048}"
@@ -53,12 +53,25 @@ fi
 log "Removing stale container if present: $NAME"
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 
+# NixOS has no "nvidia" docker runtime; it exposes the GPU through CDI. Use
+# the CDI device where docker lists it, else the NVIDIA Container Toolkit runtime.
+# (grep reads to the end: -q would SIGPIPE docker info and trip pipefail.)
+if docker info 2>/dev/null | grep -F 'cdi: nvidia.com/gpu=all' >/dev/null; then
+  GPU_ARGS=(--device nvidia.com/gpu=all)
+else
+  GPU_ARGS=(--runtime nvidia --gpus all)
+fi
+log "GPU flags: ${GPU_ARGS[*]}"
+
 # No tool-call parser flags: this endpoint serves prose completions only.
+# image=0 and eager mode leave more of the 24 GB to the KV cache. A request
+# that does not fit the cache waits for ever instead of failing, so keep
+# VLLM_MAX_LEN low enough that vLLM rejects it first.
 log "Launching container"
 exec docker run --name "$NAME" \
-  --runtime nvidia --gpus all \
+  "${GPU_ARGS[@]}" \
   --ipc=host --shm-size=2g \
-  -p 127.0.0.1:${PORT}:8080 \
+  -p "127.0.0.1:${PORT}:8080" \
   -v "${HF_CACHE}:/root/.cache/huggingface" \
   -e NVIDIA_VISIBLE_DEVICES=all \
   -e NVIDIA_DRIVER_CAPABILITIES=compute,utility \
@@ -69,6 +82,8 @@ exec docker run --name "$NAME" \
     --max-num-seqs "$MAX_NUM_SEQS" \
     --max-num-batched-tokens "$MAX_BATCH_TOKENS" \
     --dtype "$DTYPE" \
+    --limit-mm-per-prompt '{"image":0}' \
+    --enforce-eager \
     --gpu-memory-utilization "$GPU_MEM" \
     --max-model-len "$MAX_LEN" \
     --host 0.0.0.0 --port 8080

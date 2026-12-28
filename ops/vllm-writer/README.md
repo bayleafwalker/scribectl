@@ -14,6 +14,16 @@ a *writing* model — Devstral is a code model.
 | `vllm-writer-run` | `~/.local/bin/` | docker launcher (model comes from env, no tool-call parser) |
 | `bakeoff-writer.sh` | run from repo | the bake-off harness (below) |
 
+The launcher passes the GPU as the CDI device `nvidia.com/gpu=all` when
+`docker info` lists it (NixOS), and with `--runtime nvidia --gpus all`
+otherwise. The unit stops retrying after 5 failed starts; after fixing the
+cause, `systemctl --user reset-failed vllm-writer` and start it again.
+
+Writing is text only, so the launcher turns images off and runs eager, which
+leaves more VRAM for the KV cache. On the 3090 with Gemma 3 27B a 6.6k-token
+prompt completes and a 9k-token one waits for ever; `VLLM_MAX_LEN=7168` makes
+vLLM answer 400 for anything longer (prompt plus requested output).
+
 ## Bake-off
 
 ```
