@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -137,10 +138,27 @@ class OpenAIRunner:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             self.last_usage = data.get("usage")
+        except urllib.error.HTTPError as e:
+            # The server's answer says why (e.g. context too long). Only its
+            # body is quoted, and the key is struck in case the server echoes it.
+            try:
+                body = e.read().decode("utf-8", errors="replace")
+            except Exception:
+                body = ""
+            if self.api_key:
+                body = body.replace(self.api_key, "[key]")
+            raise DispatchError(
+                f"openai-compatible endpoint failed on {skill}: {e}: {body[:300]}") from e
         except Exception as e:
             raise DispatchError(f"openai-compatible endpoint failed on {skill}: {e}") from e
         try:
-            return data["choices"][0]["message"]["content"].strip()
+            choice = data["choices"][0]
+            if choice.get("finish_reason") == "length":
+                # A half draft must not land: the card would count as filled.
+                raise DispatchError(
+                    f"{skill}: the answer was cut off because prompt and answer together "
+                    "exceed the model's limit; shorten the scope of the card")
+            return choice["message"]["content"].strip()
         except (KeyError, IndexError, TypeError, AttributeError) as e:
             raise DispatchError(f"unexpected completion shape: {json.dumps(data)[:300]}") from e
 

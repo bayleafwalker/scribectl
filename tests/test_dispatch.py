@@ -543,3 +543,23 @@ def test_canon_reviewer_reads_the_standing_timeline(monkeypatch, capsys,
     assert "contained in three hours" not in oracle
     assert "reading clocks" not in oracle and "Append-only" not in oracle
     assert "supersedes" not in oracle
+
+
+def test_cut_off_fill_saves_no_draft_and_card_stays_ready(monkeypatch, capsys,
+                                                          scratch_root, scratch_project):
+    import io
+    import urllib.request
+    from scribedispatch import cli
+
+    monkeypatch.setenv("SCRIBECTL_VAULT", str(scratch_root))
+    monkeypatch.setattr(cli, "_config", lambda: {
+        "runner": "openai", "base_url": "http://writer.invalid"})
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: io.BytesIO(
+        b'{"choices": [{"finish_reason": "length", "message": {"content": "half a"}}]}'))
+    unblock(scratch_project)
+
+    assert cli.main(["run"]) != 0
+    assert "cut off" in "".join(capsys.readouterr())
+    assert not (scratch_project / "body/drafts/ch01-sc01-draft-a.md").exists()
+    assert cli.main(["plan"]) == 0
+    assert "would dispatch body_fill for Scene 01-01" in capsys.readouterr().out
